@@ -16,7 +16,7 @@
     {
       "name": "myboard-local",
       "source": "./plugins/myboard-local",
-      "description": "The same, for the MyBoard Mac app: talks to the board on this Mac with the token the app writes to ~/.myboard/credentials.",
+      "description": "The same, for the board in the MyBoard Mac app (127.0.0.1:4137), authenticated with the token in ~/.myboard/credentials.",
       "category": "productivity"
     }
   ]

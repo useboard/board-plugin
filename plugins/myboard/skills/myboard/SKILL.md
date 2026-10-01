@@ -6,7 +6,7 @@ description: Use whenever MyBoard's board_* tools are available, or when the per
 # MyBoard
 
 MyBoard is the project board your work is filed to. You reach it through the `board_*` tools.
-Five rules cover almost everything.
+Five rules cover almost everything. If no `board_*` tools are available, read "Without the tools".
 
 ## 1. The folder you work in is the project
 
@@ -64,6 +64,18 @@ record. If it does not fit, the record is doing two jobs, so split it.
 
 Every write returns a `banner`. Repeat it to the person in one line. If it starts with
 `⚠ TEAM`, say it out loud before you carry on: everyone in that workspace sees the write.
+
+## Without the tools
+
+No `board_*` tools means MyBoard is not connected in this app.
+
+- You may **read** a `board/` directory's files directly to answer questions about it.
+- Do **not** write board files. Writes go through the board tools so they are attributed and
+  checked for conflicts; editing a file directly is neither.
+- Tell the person MyBoard is not connected here and point them to the install steps. In Claude
+  Code: `/mcp` → `plugin:myboard:myboard` → **Authenticate**. For `myboard-local`, the MyBoard
+  Mac app must be running and `~/.myboard/credentials` must hold a token. Everything else is in
+  the README at github.com/Founds-ai/myboard-plugin.
 
 ## Tools
 

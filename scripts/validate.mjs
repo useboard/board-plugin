@@ -2,11 +2,13 @@
 // Validate the repo. Exits 1 if any check fails.
 //
 //   1. every JSON file parses
-//   2. each plugin's skills/<skill>/ is byte-identical to shared/skills/<skill>/ (run build.mjs)
-//   3. every mcp_tool hook names its own plugin's server, plugin:<plugin name>:myboard,
-//      and that server is declared in the plugin's .mcp.json
-//   4. no plugin has a top-level bin/ (claude.ai chat and Cowork refuse such a plugin)
-//   5. `claude plugin validate` passes for each plugin and for the marketplace at the repo root
+//   2. every marketplace entry's source directory holds a plugin.json with the entry's name
+//   3. each plugin's skills/<skill>/ is byte-identical to shared/skills/<skill>/ (run build.mjs)
+//   4. every mcp_tool hook names its own plugin's server, plugin:<plugin name>:myboard, that
+//      server is declared in the plugin's .mcp.json, and no mcp_tool hook is on SessionStart
+//      (Claude Code refuses those: "no MCP client context")
+//   5. no plugin has a top-level bin/ (claude.ai chat and Cowork refuse such a plugin)
+//   6. `claude plugin validate` passes for each plugin and for the marketplace at the repo root
 //
 // Usage: node scripts/validate.mjs
 import { spawnSync } from 'node:child_process'
@@ -56,11 +58,30 @@ const before = problems.length
 for (const file of jsonFiles) readJson(file)
 if (problems.length === before) ok(`${jsonFiles.length} JSON files parse`)
 
+// 2. Marketplace entries
+const marketplacePath = join(repo, '.claude-plugin', 'marketplace.json')
+for (const entry of readJson(marketplacePath)?.plugins ?? []) {
+  const where = `${rel(marketplacePath)} "${entry?.name}"`
+  if (typeof entry?.source !== 'string') {
+    console.log(`skip  ${where}: source is not a local directory`)
+    continue
+  }
+  const dir = join(repo, entry.source)
+  const manifestPath = join(dir, '.claude-plugin', 'plugin.json')
+  if (!existsSync(dir)) problem(`${where}: source ${entry.source} does not exist`)
+  else if (!existsSync(manifestPath)) problem(`${where}: ${entry.source} has no .claude-plugin/plugin.json`)
+  else {
+    const name = readJson(manifestPath)?.name
+    if (name !== entry.name) problem(`${where}: ${rel(manifestPath)} is named "${name}"`)
+    else ok(`${where} -> ${rel(dir)}`)
+  }
+}
+
 const pluginsDir = join(repo, 'plugins')
 const sharedSkills = join(repo, 'shared', 'skills')
 const plugins = subdirs(pluginsDir)
 
-// 2. Skill copies
+// 3. Skill copies
 const digest = (dir) =>
   existsSync(dir)
     ? new Map(files(dir).map((f) => [relative(dir, f), createHash('sha256').update(readFileSync(f)).digest('hex')]))
@@ -76,7 +97,7 @@ for (const skill of subdirs(sharedSkills)) {
   }
 }
 
-// 3. Hook servers, 4. no bin/
+// 4. Hook servers, 5. no bin/
 function hookFiles(pluginDir, manifest) {
   const found = []
   const standard = join(pluginDir, 'hooks', 'hooks.json')
@@ -102,6 +123,9 @@ for (const plugin of plugins) {
         if (hook?.type !== 'mcp_tool') continue
         count++
         if (hook.server !== expected) problem(`${where} ${event} -> ${hook.tool}: server is "${hook.server}", must be "${expected}"`)
+        if (event === 'SessionStart') {
+          problem(`${where} SessionStart -> ${hook.tool}: Claude Code refuses mcp_tool hooks on SessionStart ("no MCP client context")`)
+        }
       }
     }
   }
@@ -116,7 +140,7 @@ for (const plugin of plugins) {
   else ok(`${rel(dir)}: no top-level bin/`)
 }
 
-// 5. claude plugin validate
+// 6. claude plugin validate
 for (const target of [...plugins.map((p) => join(pluginsDir, p)), repo]) {
   const run = spawnSync('claude', ['plugin', 'validate', target], { encoding: 'utf8' })
   if (run.error) {

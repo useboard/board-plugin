@@ -25,9 +25,18 @@ claude plugin marketplace add Founds-ai/myboard-plugin
 claude plugin install myboard-local@myboard --scope user
 ```
 
-It talks to the board on this Mac at `http://127.0.0.1:4137`, using the token the app writes to
-`~/.myboard/credentials`. There is no Authenticate step. To read the credentials from another
-folder, set `MYBOARD_HOME` to that folder.
+It talks to the board in the Mac app at `http://127.0.0.1:4137`, with no Authenticate step. Its
+token comes from a credentials file, `${MYBOARD_HOME:-~/.myboard}/credentials`, which the installer
+writes (`install.sh --local`, landing in this repo next). To create the file by hand, put a MyBoard
+access token for that board in place of `fb_…`:
+
+```bash
+mkdir -p ~/.myboard
+echo '{"origin":"http://127.0.0.1:4137","token":"fb_…"}' > ~/.myboard/credentials
+chmod 600 ~/.myboard/credentials
+```
+
+To keep the file in another folder, set `MYBOARD_HOME` to that folder.
 
 ### claude.ai, Claude Desktop and Cowork
 
@@ -38,7 +47,9 @@ it how.
 
 ### Other apps
 
-Codex, Cursor, Gemini, Antigravity, Hermes: see `install.sh` — coming in this repo.
+- **ChatGPT**: Settings → Security → Developer mode → Plugins → + → `https://board.founds.dev/api/mcp`,
+  with OAuth.
+- **Codex, Cursor, Hermes, Gemini, Antigravity**: installer coming — `install.sh`, landing in this repo next.
 
 ## What is in it
 
@@ -56,11 +67,15 @@ Claude Code refuses `mcp_tool` hooks on that event.
 ## Develop
 
 ```bash
-npm run build                                   # skill copies + dist/myboard.zip
-npm run validate                                # manifests, skill copies, hook servers, no bin/, claude plugin validate
-npm run set-origin -- https://new.example       # re-stamp the board origin in place
-npm run set-origin -- http://127.0.0.1:4160 --out <dir>   # stamp a copy instead, for local tests
+npm run build                                # skill copies + dist/myboard.zip
+npm run validate                             # manifests, marketplace sources, skill copies, hooks, no bin/, claude plugin validate
+npm run set-origin -- <origin>               # re-stamp the board origin in place
+npm run set-origin -- <origin> --out <dir>   # stamp a copy instead, for local tests
+npm run set-origin -- <origin> --out <dir> --local-origin <origin>   # the copy's myboard-local too
 ```
+
+`<origin>` is `scheme://host[:port]` and nothing after it. `set-origin` refuses a stamp it could not
+undo byte for byte, and re-points `myboard-local` only in a `--out` copy, never in place.
 
 Edit the skill in `shared/skills/myboard/`, never in a plugin's copy. Run `build`, then commit the
 copies with it: a marketplace installs straight from this repo.
