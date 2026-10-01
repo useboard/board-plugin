@@ -1,0 +1,7 @@
+{
+  "name": "myboard",
+  "description": "MyBoard for Claude: the board tools over MCP, the filing skill, and hooks that capture each request and bind the folder you work in to its project.",
+  "author": {
+    "name": "MyBoard"
+  }
+}

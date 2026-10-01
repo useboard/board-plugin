@@ -1,0 +1,23 @@
+{
+  "name": "myboard",
+  "owner": {
+    "name": "MyBoard"
+  },
+  "metadata": {
+    "description": "MyBoard: the project board your AI agents file their work to."
+  },
+  "plugins": [
+    {
+      "name": "myboard",
+      "source": "./plugins/myboard",
+      "description": "Connects Claude to MyBoard in the cloud: the board tools, the skill, and hooks that capture every request in the folder you work in.",
+      "category": "productivity"
+    },
+    {
+      "name": "myboard-local",
+      "source": "./plugins/myboard-local",
+      "description": "The same, for the MyBoard Mac app: talks to the board on this Mac with the token the app writes to ~/.myboard/credentials.",
+      "category": "productivity"
+    }
+  ]
+}

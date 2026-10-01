@@ -1,0 +1,37 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:myboard-local:myboard",
+            "tool": "board_capture",
+            "input": {
+              "prompt": "${prompt}",
+              "session_id": "${session_id}",
+              "cwd": "${cwd}",
+              "client": "claude-code"
+            }
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:myboard-local:myboard",
+            "tool": "board_stop",
+            "input": {
+              "session_id": "${session_id}",
+              "stop_hook_active": "${stop_hook_active}",
+              "client": "claude-code"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

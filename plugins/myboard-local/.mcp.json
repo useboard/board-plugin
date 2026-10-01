@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "myboard": {
+      "type": "http",
+      "url": "http://127.0.0.1:4137/api/mcp",
+      "headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/scripts/token.sh\""
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "myboard": {
+      "type": "http",
+      "url": "https://board.founds.dev/api/mcp"
+    }
+  }
+}
