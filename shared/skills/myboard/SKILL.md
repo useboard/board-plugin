@@ -8,28 +8,35 @@ description: Use whenever MyBoard's board_* tools are available, or when the per
 MyBoard is the project board your work is filed to. You reach it through the `board_*` tools.
 Five rules cover almost everything. If no `board_*` tools are available, read "Without the tools".
 
+Hooks can fail without telling you (the board unreachable, not yet authenticated, an expired
+sign-in). Go by what is in your context, never by whether hooks are installed.
+
 ## 1. The folder you work in is the project
 
-- **With MyBoard hooks** (Claude Code with this plugin), your first prompt binds the folder to
-  its project, and creates the project if the folder is new. The project arrives in your
-  context. There is nothing to call.
-- **Without hooks**, call `board_open({folder: "<your working directory>"})` before any other
-  board tool. It finds the folder's project, or creates one named after the folder. In a chat
-  with no folder, pass `name` instead.
-- Every board tool takes an optional `project`. Leave it out to use the folder's project. Pass
-  it (the id from `board_open` or your context) only to work on another project on purpose.
+- A line starting `MyBoard — this folder files to` in your context means the folder is bound to
+  its project, and the board tools use it.
+- Without that line, call `board_open({folder: "<your working directory>"})` before any other
+  board tool. It finds the folder's project, or creates one named after the folder.
+  `forceNew: true` makes the folder its own project even when a parent folder already has one.
+- With no folder (a chat), pass `name`: the exact project name the person gives. An unknown name
+  creates a new project, so if you are not sure of the name, ask before you call.
+- Every record tool (`board_tree`, `board_read`, `board_write`, ...) takes an optional `project`.
+  Leave it out to use the folder's project. Pass an id from `board_open` or your context only to
+  work on another project on purpose. The request tools take no `project`.
 
 ## 2. Every request is tracked until it is closed
 
-- **With hooks**, every prompt is captured as a request for you. Do not log it again.
-- **Without hooks**, call `board_log({text})` once per request the person makes. That means
-  once per request, not once per message.
+- A `Captured rq-…` line in your context for the current prompt means a hook recorded it.
+  Without one, call `board_log({text})` for it: once per request, not once per message.
 - `board_requests()` lists what is still open.
-- Close each request once it is filed, or once it turns out to need no record:
-  `board_request_close({id, note, record})`. `note` says what happened in one line. `record`
-  is the path of the record you filed it as; leave it out when nothing was filed.
+- Close every request with `board_request_close({id, note, ...})`, `note` saying in one line
+  what happened:
+  - filed as a record: add `record: "bugs/1075"`, the section and the record's frontmatter
+    `id`, not a file path;
+  - done without a record (answered, done in place): the `note` alone;
+  - not actionable, a duplicate of another request, or withdrawn: add `drop: true`.
 - **Never re-file what is already filed.** Run `board_search` first. If a record already covers
-  the request, close the request against that record instead of creating a second one.
+  the request, close the request with that `record` instead of creating a second one.
 
 ## 3. Filing: what goes where
 
@@ -67,9 +74,11 @@ Every write returns a `banner`. Repeat it to the person in one line. If it start
 
 ## Without the tools
 
-No `board_*` tools means MyBoard is not connected in this app.
+In Claude Code the tools may be listed as deferred tools named `mcp__plugin_myboard_myboard__board_*`
+(`mcp__plugin_myboard-local_myboard__board_*` for myboard-local). Load them and use them: that is
+not "without the tools". MyBoard is not connected in this app only when no such tool exists.
 
-- You may **read** a `board/` directory's files directly to answer questions about it.
+- You may **read** the files of a `board/` directory that holds `board.yaml`, to answer questions.
 - Do **not** write board files. Writes go through the board tools so they are attributed and
   checked for conflicts; editing a file directly is neither.
 - Tell the person MyBoard is not connected here and point them to the install steps. In Claude
@@ -81,7 +90,7 @@ No `board_*` tools means MyBoard is not connected in this app.
 
 | Tool | What it is for |
 |---|---|
-| `board_open` | Bind a folder (or a name) to its project. Call it first when there are no hooks. |
+| `board_open` | Bind a folder (or a project name) to its project, when your context has no binding. |
 | `board_whoami` | Which workspace, private or shared, and who you write as. |
 | `board_context` | Where a write would land. Call it before the first write into a container. |
 | `board_tree` | What is on the board. `path: ""` is the root. |
@@ -93,6 +102,6 @@ No `board_*` tools means MyBoard is not connected in this app.
 | `board_move` | Rename, reparent, or delete via `to: ".trash/<name>"`. |
 | `board_note` | Narrate what you are doing. Touches no file. |
 | `board_scaffold` | Lay out a starting shape from a template. `dry_run` defaults to true. |
-| `board_log` | Record a request when no hook captured it. |
+| `board_log` | Record a request that no hook captured. |
 | `board_requests` | List requests: `status` (`open` or `all`), `scope` (`session` or `project`). |
-| `board_request_close` | Close a request: `id`, `note`, and `record` when it was filed. |
+| `board_request_close` | Close a request: `id`, `note`, and `record` or `drop`. |

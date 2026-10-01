@@ -1,21 +1,28 @@
 #!/usr/bin/env node
 // Build the plugins.
 //
-//   1. shared/skills/<skill>/ is copied into plugins/<plugin>/skills/<skill>/ for every plugin.
-//      The copies are committed, because a marketplace installs straight from the repo.
+//   1. Each plugin's skills/ is deleted and copied afresh from shared/skills/, so no stale skill
+//      survives. The copies are committed, because a marketplace installs straight from the repo.
 //   2. plugins/myboard/ is zipped to dist/myboard.zip with the system `zip`, its files at the
-//      root of the archive (.claude-plugin/plugin.json, .mcp.json, hooks/, skills/).
+//      root of the archive. The zip is reproducible: it is made from a staging copy in which every
+//      entry has the same fixed time and a normalised mode, entries go in sorted order, and
+//      `zip -X` leaves out extra attributes. It is built twice, and the build fails if the two
+//      archives differ.
 //
 // Usage: node scripts/build.mjs
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs'
+import { basename, dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const sharedSkills = join(repo, 'shared', 'skills')
 const plugins = join(repo, 'plugins')
+const dist = join(repo, 'dist')
+// Local time, which is what zip records, so the archive is the same in every time zone.
+const FIXED_TIME = new Date(1980, 0, 1, 0, 0, 0)
+const notDsStore = (src) => basename(src) !== '.DS_Store'
 
 const subdirs = (dir) =>
   readdirSync(dir, { withFileTypes: true })
@@ -24,25 +31,56 @@ const subdirs = (dir) =>
     .sort()
 
 for (const plugin of subdirs(plugins)) {
-  for (const skill of subdirs(sharedSkills)) {
-    const dest = join(plugins, plugin, 'skills', skill)
-    rmSync(dest, { recursive: true, force: true })
-    cpSync(join(sharedSkills, skill), dest, {
-      recursive: true,
-      filter: (src) => basename(src) !== '.DS_Store',
-    })
-    console.log(`skill  shared/skills/${skill}/ -> plugins/${plugin}/skills/${skill}/`)
-  }
+  const skills = join(plugins, plugin, 'skills')
+  rmSync(skills, { recursive: true, force: true })
+  cpSync(sharedSkills, skills, { recursive: true, filter: notDsStore })
+  console.log(`skills shared/skills/ -> plugins/${plugin}/skills/`)
 }
 
-const zip = join(repo, 'dist', 'myboard.zip')
-mkdirSync(dirname(zip), { recursive: true })
-rmSync(zip, { force: true }) // zip adds to an existing archive, so start from nothing
-execFileSync('zip', ['-r', '-X', '-q', zip, '.', '-x', '*.DS_Store'], {
-  cwd: join(plugins, 'myboard'),
-  stdio: 'inherit',
-})
-const sha256 = createHash('sha256').update(readFileSync(zip)).digest('hex')
-const listing = execFileSync('zip', ['-sf', zip], { encoding: 'utf8' }).trimEnd()
-console.log(`zip    plugins/myboard/ -> dist/myboard.zip  sha256 ${sha256}`)
-console.log(listing.replace(/^/gm, '       '))
+/** Every directory (ending in /) and file under `root`, relative to it, in sorted order. */
+function entries(root) {
+  const out = []
+  const walk = (dir) => {
+    for (const d of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, d.name)
+      const name = relative(root, path).split(sep).join('/')
+      if (d.isDirectory()) {
+        out.push(`${name}/`)
+        walk(path)
+      } else out.push(name)
+    }
+  }
+  walk(root)
+  return out.sort()
+}
+
+/** Zip plugins/<plugin>/ to `zipPath` reproducibly and return the archive's sha256. */
+function zipPlugin(plugin, zipPath) {
+  const stage = join(dist, `.stage-${plugin}`)
+  rmSync(stage, { recursive: true, force: true })
+  cpSync(join(plugins, plugin), stage, { recursive: true, filter: notDsStore })
+  const names = entries(stage)
+  for (const name of names) {
+    const path = join(stage, name)
+    const executable = name.endsWith('/') || (statSync(path).mode & 0o111) !== 0
+    chmodSync(path, executable ? 0o755 : 0o644)
+    utimesSync(path, FIXED_TIME, FIXED_TIME)
+  }
+  rmSync(zipPath, { force: true }) // zip adds to an existing archive, so start from nothing
+  execFileSync('zip', ['-X', '-q', zipPath, '-@'], { cwd: stage, input: `${names.join('\n')}\n` })
+  rmSync(stage, { recursive: true, force: true })
+  return createHash('sha256').update(readFileSync(zipPath)).digest('hex')
+}
+
+mkdirSync(dist, { recursive: true })
+const zip = join(dist, 'myboard.zip')
+const check = join(dist, '.check-myboard.zip')
+const sha256 = zipPlugin('myboard', zip)
+const again = zipPlugin('myboard', check)
+rmSync(check, { force: true })
+if (again !== sha256) {
+  console.error(`build: two builds of dist/myboard.zip differ (${sha256} vs ${again}); the zip is not reproducible`)
+  process.exit(1)
+}
+console.log(`zip    plugins/myboard/ -> dist/myboard.zip  sha256 ${sha256}  (built twice, identical)`)
+console.log(execFileSync('zip', ['-sf', zip], { encoding: 'utf8' }).trimEnd().replace(/^/gm, '       '))

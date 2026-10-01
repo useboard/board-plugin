@@ -5,15 +5,18 @@
 //   node scripts/set-origin.mjs <origin> --out <dir>    stamp a copy of the repo in <dir>, for local tests
 //        [--local-origin <origin>]                      ...and point the copy's myboard-local at another board
 //
-// ORIGIN holds the origin currently stamped. Every occurrence of it in plugins/myboard/** and
-// README.md is replaced with <origin>, and ORIGIN is updated to match. Stamping must undo byte for
-// byte, so it refuses when <origin> already appears in those files for some other reason.
+// ORIGIN holds the origin currently stamped. Every occurrence of it in README.md, plugins/myboard/**,
+// shared/** and every plugin's skills/** (the copies of shared/, so they cannot drift from it) is
+// replaced with <origin>, and ORIGIN is updated to match. Stamping must undo byte for byte, so it
+// refuses when <origin> already appears in those files for some other reason.
 //
 // myboard-local talks to the Mac app at 127.0.0.1:4137 and is never re-pointed in place. Only a
 // --out copy may point it elsewhere, with --local-origin (tests run a throwaway board on :4160).
 // Every change is worked out before anything is written. Rebuild dist/ afterwards.
-import { cpSync, existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import {
+  cpSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync,
+} from 'node:fs'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -82,8 +85,14 @@ const current = toOrigin(readFileSync(join(repo, 'ORIGIN'), 'utf8').trim(), 'ORI
 const localNext = flags['--local-origin'] && toOrigin(flags['--local-origin'], '--local-origin')
 
 if (out) {
-  const inside = relative(realPath(repo), realPath(out))
-  if (inside === '' || (!inside.startsWith('..') && !isAbsolute(inside))) fail(`--out must be outside the repo: ${out}`)
+  let link = null
+  try {
+    if (lstatSync(out).isSymbolicLink()) link = readlinkSync(out)
+  } catch {} // it does not exist yet, which is fine
+  if (link !== null) fail(`--out ${resolve(out)} is a symlink (to ${link}); pass a real directory path`)
+  const path = relative(realPath(repo), realPath(out))
+  const outside = path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)
+  if (!outside) fail(`--out must be outside the repo: ${out}`)
   if (existsSync(out) && (!statSync(out).isDirectory() || readdirSync(out).length > 0)) {
     fail(`--out ${resolve(out)} exists and is not an empty directory`)
   }
@@ -92,9 +101,21 @@ if (out) {
 /** [path relative to the repo, new content, what changed] */
 const writes = []
 
+const stampedFiles = [
+  ...new Set([
+    join(repo, 'README.md'),
+    ...files(join(repo, 'plugins', 'myboard')),
+    ...files(join(repo, 'shared')),
+    ...readdirSync(join(repo, 'plugins'))
+      .map((plugin) => join(repo, 'plugins', plugin, 'skills'))
+      .filter((skills) => existsSync(skills))
+      .flatMap(files),
+  ]),
+].sort()
+
 if (next !== current) {
   let total = 0
-  for (const file of [join(repo, 'README.md'), ...files(join(repo, 'plugins', 'myboard'))]) {
+  for (const file of stampedFiles) {
     const text = readFileSync(file, 'utf8')
     const stamped = text.split(current).join(next)
     if (stamped.split(next).join(current) !== text) {
@@ -105,7 +126,7 @@ if (next !== current) {
     writes.push([relative(repo, file), stamped, `${count} x ${current} -> ${next}`])
     total += count
   }
-  if (total === 0) fail(`nothing in plugins/myboard/ or README.md carries ${current}; is ORIGIN out of date?`)
+  if (total === 0) fail(`no stamped file carries ${current}; is ORIGIN out of date?`)
   writes.push(['ORIGIN', `${next}\n`, `${current} -> ${next}`])
 }
 
