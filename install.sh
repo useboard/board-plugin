@@ -19,11 +19,14 @@
 #   --yes              do not ask anything
 #
 # It installs the hook client as ${MYBOARD_HOME:-~/.myboard}/hook.sh, then connects every app it
-# detects. What it adds is recorded in ${MYBOARD_HOME:-~/.myboard}/installed, and --uninstall
-# takes back exactly that: the keys and array items it added to a JSON file (unless you changed
-# them since), the blocks it wrote between its marker lines, and the files it wrote (deleted if
-# unchanged, else kept aside as <file>.<time>.yours). Before its first edit of a file it keeps a
-# safety copy, <file>.<time>.bak, which it never restores by itself.
+# detects: Claude Code and Codex through their plugins, Cursor, Hermes and Gemini CLI through
+# hook.sh and their MCP configs, Antigravity through a plugin of MCP config, skill and rule (what
+# each app sends and expects is in docs/clients.md). What it adds is recorded in
+# ${MYBOARD_HOME:-~/.myboard}/installed, and --uninstall takes back exactly that: the keys and
+# array items it added to a JSON file (unless you changed them since), the blocks it wrote between
+# its marker lines, the Hermes settings it set, and the files it wrote (deleted if unchanged, else
+# kept aside as <file>.<time>.yours). Before its first edit of a file it keeps a safety copy,
+# <file>.<time>.bak, which it never restores by itself.
 # With MYBOARD_INSTALL_LIB=1 it only defines its functions (for tests).
 set -uf
 
@@ -258,6 +261,56 @@ not "without the tools". MyBoard is not connected in this app only when no such 
 | `board_requests` | List requests: `status` (`open` or `all`), `scope` (`session` or `project`). |
 | `board_request_close` | Close a request: `id`, `note`, and `record` or `drop`. |
 MYBOARD_EMBEDDED_SKILL_MD
+}
+
+emit_cursor_rule() {
+	cat <<'MYBOARD_EMBEDDED_CURSOR_RULE'
+---
+description: MyBoard files every request to the project of the folder you work in
+alwaysApply: true
+---
+
+MyBoard is connected through the `myboard` MCP server, and Cursor's hooks capture each prompt you
+are given. Those hooks cannot add to your context, so:
+
+- If your context has no line starting `MyBoard — this folder files to`, call
+  `board_open({folder: "<the workspace folder>"})` once, before any other board tool.
+- File each request as the `myboard` skill says, and close it with `board_request_close`.
+- If no `board_*` tool is available, MyBoard is not connected in Cursor: say so.
+MYBOARD_EMBEDDED_CURSOR_RULE
+}
+
+emit_gemini_md() {
+	cat <<'MYBOARD_EMBEDDED_GEMINI_MD'
+# MyBoard
+
+MyBoard is connected through the `myboard` MCP server, and this extension's hooks capture each
+prompt into the project of the folder you work in. The `myboard` skill has the full rules. In short:
+
+- If your context has no line starting `MyBoard — this folder files to`, call
+  `board_open({folder: "<your working directory>"})` once, before any other board tool.
+- File each request where it belongs (a question → ideas, something broken → bugs, work → tasks,
+  a choice → decisions), then close it with `board_request_close`.
+- Read before you write: pass the `hash` from `board_read` as `base_hash` to `board_write`.
+MYBOARD_EMBEDDED_GEMINI_MD
+}
+
+emit_antigravity_rule() {
+	cat <<'MYBOARD_EMBEDDED_ANTIGRAVITY_RULE'
+---
+trigger: always_on
+description: MyBoard files every request to the project of the folder you work in.
+---
+
+# MyBoard
+
+MyBoard is connected through the `myboard` MCP server. Antigravity has no hook that sees your
+prompts, so you record them yourself:
+
+- Before any other board tool, call `board_open({folder: "<the workspace folder>"})` once.
+- Call `board_log({text})` once for each request the person makes, not once per message.
+- File each request as the `myboard` skill says, and close it with `board_request_close`.
+MYBOARD_EMBEDDED_ANTIGRAVITY_RULE
 }
 
 # The JSON editor (installer/json/): one program in JavaScript for node and osascript, and the
@@ -1149,6 +1202,9 @@ SAFETY=-
 PENDING=
 TTY_OPEN=0
 ECHO_OFF=
+BOARD_ORIGIN=
+BOARD_TOKEN=
+REPORTED=
 
 # with_timeout SECONDS CMD...: run CMD with no input or output, killed after SECONDS
 with_timeout() {
@@ -1225,6 +1281,8 @@ checksum() { cksum < "$1" | awk '{ print $1 ":" $2 }'; }
 #   dir      PATH                         a directory it created (removed once empty)
 #   claude-marketplace NAME, claude-plugin ID, claude-enabled ID   what it did in Claude Code
 #   codex-marketplace NAME, codex-plugin ID                         what it did in Codex
+#   hermes-mcp CONFIG SAFETY URL, hermes-hook CONFIG SAFETY COMMAND  what it set in Hermes's
+#                                    config.yaml with `hermes config set`
 
 record_get() { # KIND TARGET FIELD: that field of the line for KIND and TARGET
 	[ -f "$MANIFEST" ] || return 0
@@ -1253,9 +1311,12 @@ record() { # APP KIND TARGET [SAFETY] [DATA]: add the line, replacing one for th
 	return "$rc_status"
 }
 
-# ensure_dir DIR APP: create DIR if it is missing, and record that. The MyBoard folder is 0700.
+# ensure_dir DIR APP: create DIR if it is missing, and its missing parents, recording each one so
+# --uninstall can remove them once empty. The MyBoard folder is 0700.
 ensure_dir() {
 	[ -d "$1" ] && return 0
+	ed_parent=$(dirname "$1")
+	[ "$ed_parent" = "$1" ] || ensure_dir "$ed_parent" "$2" || return 1
 	if [ "$DRY_RUN" = 1 ]; then
 		say "  would: create $1/"
 		return 0
@@ -1525,14 +1586,23 @@ marker_block() {
 	record "$mb_app" block "$mb_target" "$SAFETY" "$mb_start$US$mb_end" && say "  wrote the MyBoard block in $mb_file"
 }
 
-# hook_command EVENT CLIENT: the hook as one shell command line, for configs that take a
-# string. Pass it to merge_json as a NAME=VALUE value, never inside the template's text.
+# hook_command EVENT CLIENT: the hook as one command line, for configs that take a string. It
+# runs the same through a shell (Cursor, Gemini) and through shlex and a plain exec (Hermes), so a
+# custom MYBOARD_HOME goes in with env, not as a shell assignment. Pass it to merge_json as a
+# NAME=VALUE value, never inside the template's text.
 hook_command() {
 	if [ -n "${MYBOARD_HOME:-}" ]; then
-		printf 'MYBOARD_HOME=%s %s %s %s\n' "$(sh_quote "$MB_HOME")" "$(sh_quote "$HOOK")" "$1" "$2"
+		printf 'env MYBOARD_HOME=%s %s %s %s\n' "$(sh_quote "$MB_HOME")" "$(sh_quote "$HOOK")" "$1" "$2"
 	else
 		printf '%s %s %s\n' "$(sh_quote "$HOOK")" "$1" "$2"
 	fi
+}
+
+# json_quote STRING: STRING as a JSON string. Fails on a control character, which no path or
+# token MyBoard writes may hold.
+json_quote() {
+	case $1 in *[[:cntrl:]]*) return 1 ;; esac
+	printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"
 }
 
 # hook_argv EVENT CLIENT: the hook as a JSON array template, for configs that take an argv
@@ -1834,20 +1904,312 @@ install_codex() {
 
 need_codex() { have codex || warn "codex is not on PATH, so $1 stays"; }
 
-# ---- STUBS. Installers still to come: Cursor, Hermes, Gemini and Antigravity in task C5.
-# Detection is provisional until then: the app's command on PATH, or its folder in HOME.
-coming() {
-	say "  $1: installer coming soon"
-	row "$1" yes - "installer coming soon"
+# ----------------------------------------------------------------------------------- Hermes
+# Hermes (0.20.4) reads MCP servers and shell hooks from config.yaml, and rewrites that file whole
+# whenever it saves one (yaml.dump: comments go, so marker lines would too). MyBoard therefore
+# edits it only through Hermes's own `hermes config set/unset`, one key at a time, and finds its
+# entries again by what they hold. `hermes config get` expands ${VAR} references, so nothing read
+# back is ever written back: a hooks.pre_llm_call list that already exists is left to the person.
+# The token goes in Hermes's .env as MCP_MYBOARD_API_KEY, the name `hermes mcp add --auth header`
+# gives it, between marker lines (Hermes keeps comment lines in .env). Hermes asks the person once
+# before it runs a new shell hook; MyBoard leaves that question to them.
+HERMES_KEY=MCP_MYBOARD_API_KEY
+
+detect_hermes() { have hermes; }
+need_hermes() { have hermes || warn "hermes is not on PATH, so $1 stays"; }
+
+# hermes_cli ARGS...: hermes, run from / with no input
+hermes_cli() { (cd / && hermes "$@" < /dev/null); }
+
+# hermes_get KEY: the JSON of KEY in Hermes's config, or nothing when it is not set
+hermes_get() { hermes_cli config get --json "$1" 2> /dev/null; }
+hermes_quiet() { hermes_cli "$@" > /dev/null; }
+
+# hermes_safety CONFIG: before Hermes first rewrites CONFIG for MyBoard, keep a safety copy; SAFETY
+# is then the copy kept for CONFIG
+hermes_safety() {
+	SAFETY=$(safety_of "$1")
+	[ "$SAFETY" = - ] && [ -f "$1" ] && [ "$DRY_RUN" = 0 ] || return 0
+	SAFETY=$1.$RUN_ID.bak
+	pending_add "$SAFETY"
+	if cp -p "$1" "$SAFETY"; then
+		say "  kept a safety copy of $1 as $SAFETY: Hermes drops its comments when it saves"
+		return 0
+	fi
+	rm -f "$SAFETY"
+	pending_done "$SAFETY"
+	SAFETY=-
+	return 1
 }
-detect_cursor() { have cursor || [ -d "$HOME/.cursor" ]; }
-install_cursor() { coming cursor; }
-detect_hermes() { have hermes || [ -d "$HOME/.hermes" ]; }
-install_hermes() { coming hermes; }
-detect_gemini() { have gemini || [ -d "$HOME/.gemini" ]; }
-install_gemini() { coming gemini; }
-detect_antigravity() { have agy || [ -d "$HOME/.antigravity" ]; }
-install_antigravity() { coming antigravity; }
+
+# hermes_hook_rows: the commands in hooks.pre_llm_call, JSON-escaped, one per line
+hermes_hook_rows() { hermes_get hooks.pre_llm_call | json_rows '' command; }
+
+install_hermes() {
+	hm_action="mcp myboard + hook"
+	if [ -z "$BOARD_TOKEN" ]; then
+		row hermes yes "$hm_action" "needs a token"
+		next_step "Hermes reaches the board with its token: run this again with --token-file PATH."
+		return 1
+	fi
+	hm_config=$(hermes_cli config path 2> /dev/null)
+	hm_env=$(hermes_cli config env-path 2> /dev/null)
+	case $hm_config in *"$NL"* | *"$TAB"*) hm_config= ;; /*) ;; *) hm_config= ;; esac
+	case $hm_env in *"$NL"* | *"$TAB"*) hm_env= ;; /*) ;; *) hm_env= ;; esac
+	if [ -z "$hm_config" ] || [ -z "$hm_env" ]; then
+		row hermes yes "$hm_action" "failed: hermes config path"
+		return 1
+	fi
+	hm_cmd=$(hook_command prompt hermes)
+	hm_url=$BOARD_ORIGIN/api/mcp
+	hm_qurl=$(json_quote "$hm_url") && hm_qcmd=$(json_quote "$hm_cmd") || {
+		row hermes yes "$hm_action" "failed: a path holds a control character"
+		return 1
+	}
+	hm_server="{\"url\": $hm_qurl, \"headers\": {\"Authorization\": \"Bearer \${$HERMES_KEY}\", \"x-myboard-folder\": \"\${workspaceFolder}\"}}"
+	hm_has=$(hermes_get mcp_servers.myboard.url)
+	hm_mine=$(record_get hermes-mcp "$hm_config" 5)
+	if [ -n "$hm_has" ] && [ "$hm_has" != "$hm_qurl" ] && { [ -z "$hm_mine" ] || [ "$hm_mine" = - ]; }; then
+		row hermes yes "$hm_action" "stopped: another myboard MCP server"
+		next_step "Hermes already has an MCP server named myboard ($hm_has), not MyBoard's. Keep it, or remove it (hermes mcp remove myboard) and run this again."
+		return 1
+	fi
+	hm_status=0
+	hm_result=connected
+	marker_block "$hm_env" '# >>> myboard >>>' '# <<< myboard <<<' "$HERMES_KEY=$BOARD_TOKEN" hermes || return 1
+	if [ "$hm_has" = "$hm_qurl" ]; then
+		say "  Hermes already has MyBoard's MCP server"
+		hm_result="already connected"
+	else
+		hermes_safety "$hm_config" || return 1
+		act "hermes config set mcp_servers.myboard (url $hm_url)" hermes_quiet config set mcp_servers.myboard "$hm_server" || {
+			row hermes yes "$hm_action" "failed to add the MCP server"
+			return 1
+		}
+		record hermes hermes-mcp "$hm_config" "$SAFETY" "$hm_url"
+	fi
+	hm_list=$(hermes_get hooks.pre_llm_call)
+	hm_rows=$(printf '%s' "$hm_list" | json_rows '' command)
+	hm_want=${hm_qcmd#\"}
+	hm_want=${hm_want%\"}
+	if printf '%s\n' "$hm_rows" | grep -q -x -F -- "$hm_want"; then
+		say "  Hermes already runs MyBoard's hook"
+	elif case $hm_list in '' | '[]' | null) true ;; *) false ;; esac; then
+		hermes_safety "$hm_config" || return 1
+		act "hermes config set hooks.pre_llm_call ($hm_cmd)" hermes_quiet config set hooks.pre_llm_call "[{\"command\": $hm_qcmd, \"timeout\": 10}]" || {
+			row hermes yes "$hm_action" "failed to add the hook"
+			return 1
+		}
+		record hermes hermes-hook "$hm_config" "$SAFETY" "$hm_cmd"
+	else
+		hm_status=1
+		hm_result="connected; add the hook by hand"
+		next_step "Hermes already has pre_llm_call hooks, and MyBoard never rewrites them (hermes config get would expand their \${...} secrets into the file). Add this under hooks.pre_llm_call in $hm_config by hand:"
+		next_step "  - command: $hm_qcmd"
+		next_step "    timeout: 10"
+	fi
+	install_skill "$(dirname "$hm_config")/skills/myboard" hermes || return 1
+	[ "$DRY_RUN" = 0 ] || hm_result="would connect"
+	next_step "Hermes asks once before it runs MyBoard's hook: start hermes in a terminal and answer y at \"Allow this hook to run?\". hermes -z, cron and the gateway never ask, so they capture nothing until you have."
+	row hermes yes "$hm_action" "$hm_result"
+	return "$hm_status"
+}
+
+# hermes_same_config CONFIG: is CONFIG still the config Hermes reads?
+hermes_same_config() {
+	hs_now=$(hermes_cli config path 2> /dev/null)
+	[ "$hs_now" = "$1" ] && return 0
+	warn "Hermes now reads ${hs_now:-no config}, not $1, so MyBoard's entries in $1 stay; take them out by hand"
+	return 1
+}
+
+undo_hermes_mcp() { # CONFIG SAFETY URL
+	need_hermes "mcp_servers.myboard in $1" && hermes_same_config "$1" || return 1
+	uh_has=$(hermes_get mcp_servers.myboard.url)
+	if [ -z "$uh_has" ]; then
+		say "  mcp_servers.myboard was already gone from $1"
+	elif [ "$uh_has" = "$(json_quote "$3")" ]; then
+		act "hermes config unset mcp_servers.myboard" hermes_quiet config unset mcp_servers.myboard || return 1
+	else
+		say "  kept mcp_servers.myboard in $1: it changed after install"
+	fi
+	report_safety "$2"
+}
+
+undo_hermes_hook() { # CONFIG SAFETY COMMAND
+	need_hermes "the hook in $1" && hermes_same_config "$1" || return 1
+	uk_want=$(json_quote "$3") || return 1
+	uk_want=${uk_want#\"}
+	uk_want=${uk_want%\"}
+	uk_rows=$(hermes_hook_rows)
+	if ! printf '%s\n' "$uk_rows" | grep -q -x -F -- "$uk_want"; then
+		say "  MyBoard's hook was already gone from $1"
+	elif [ "$uk_rows" = "$uk_want" ]; then
+		act "hermes config unset hooks.pre_llm_call" hermes_quiet config unset hooks.pre_llm_call || return 1
+	else
+		warn "MyBoard's hook stays in $1: hooks.pre_llm_call now holds other hooks too, and MyBoard never rewrites them; take out the one running $3 by hand"
+		return 1
+	fi
+	report_safety "$2"
+}
+
+# ----------------------------------------------------------- Cursor, Gemini CLI and Antigravity
+# Their hooks run a command, so they reach the board through hook.sh and the token; their MCP
+# configs carry the same token, as a header (none of them can run a helper for it).
+
+# need_board_token APP ACTION NAME: refuse, saying how to fix it, when there is no token
+need_board_token() {
+	[ -n "$BOARD_TOKEN" ] && return 0
+	row "$1" yes "$2" "needs a token"
+	next_step "$3 reaches the board with its token: run this again with --token-file PATH."
+	return 1
+}
+
+# mine_or_absent APP ACTION FILE: refuse when FILE exists and MyBoard did not write it, so a
+# folder of the person's own with MyBoard's name is never taken over
+mine_or_absent() {
+	mo_file=$(resolve_path "$3") || return 1
+	[ -e "$mo_file" ] || return 0
+	mo_sum=$(record_get file "$mo_file" 5)
+	[ -n "$mo_sum" ] && return 0
+	row "$1" yes "$2" "stopped: not MyBoard's"
+	next_step "$(dirname "$3") is already there, and MyBoard did not make it: move it away and run this again."
+	return 1
+}
+
+# Cursor (the IDE and cursor-agent) reads ~/.cursor/mcp.json and ~/.cursor/hooks.json, plain
+# JSON that MyBoard key-merges. Its beforeSubmitPrompt hook cannot add to the agent's context, so
+# a user rule, ~/.cursor/rules/myboard.mdc, tells the agent to bind the folder with board_open.
+detect_cursor() {
+	have cursor || have cursor-agent || [ -d /Applications/Cursor.app ] || [ -d "$HOME/Applications/Cursor.app" ] || [ -d "$HOME/.cursor" ]
+}
+
+install_cursor() {
+	cu_action="mcp.json + hooks.json"
+	need_board_token cursor "$cu_action" Cursor || return 1
+	cu_dir=$HOME/.cursor
+	cu_status=0
+	merge_json "$cu_dir/mcp.json" '{"mcpServers":{"myboard":{"url":"{{URL}}","headers":{"Authorization":"Bearer {{TOKEN}}","x-myboard-folder":"${workspaceFolder}"}}}}' \
+		cursor URL="$BOARD_ORIGIN/api/mcp" TOKEN="$BOARD_TOKEN" || cu_status=1
+	# hooks.json needs "version": 1, which a file of the person's already has: theirs is kept.
+	# An empty file is no config yet, and gets it.
+	cu_hooks='"hooks":{"sessionStart":[{"$match":"command~{{HOOK}}","command":"{{START}}"}],"beforeSubmitPrompt":[{"$match":"command~{{HOOK}}","command":"{{PROMPT}}"}],"stop":[{"$match":"command~{{HOOK}}","command":"{{STOP}}"}]}'
+	if [ -s "$(resolve_path "$cu_dir/hooks.json")" ]; then cu_hooks="{$cu_hooks}"; else cu_hooks="{\"version\":1,$cu_hooks}"; fi
+	# An entry is found again by the hook path as its command quotes it (a ' in it becomes '\'').
+	merge_json "$cu_dir/hooks.json" "$cu_hooks" cursor HOOK="$(sh_quote "$HOOK")" START="$(hook_command session-start cursor)" \
+		PROMPT="$(hook_command prompt cursor)" STOP="$(hook_command stop cursor)" || cu_status=1
+	install_skill "$cu_dir/skills/myboard" cursor || cu_status=1
+	write_file "$cu_dir/rules/myboard.mdc" 644 cursor "$(emit_cursor_rule)" || cu_status=1
+	if [ "$cu_status" = 0 ]; then
+		cu_result=connected
+		[ "$DRY_RUN" = 0 ] || cu_result="would connect"
+		next_step "Cursor asks you to turn the myboard MCP server on the first time (Settings → MCP)."
+		! have claude || next_step "Cursor's \"Include Third-Party Plugins, Skills, and Other Configs\" (Settings → Agents → Third-Party Imports, on by default) can load MyBoard's Claude Code plugin as well; the board drops a prompt captured twice within 10 s, or turn that setting off."
+	else
+		cu_result="partly: see above"
+	fi
+	row cursor yes "$cu_action" "$cu_result"
+	return "$cu_status"
+}
+
+# Gemini CLI: an extension MyBoard owns whole, ~/.gemini/extensions/myboard. Gemini CLI loads
+# any folder there (it needs an install record only under security.allowedExtensions), and runs
+# an extension's hooks with no trust prompt, also in folders it does not trust.
+detect_gemini() {
+	have gemini || [ -f "$HOME/.gemini/settings.json" ] || [ -f "$HOME/.gemini/oauth_creds.json" ] || [ -d "$HOME/.gemini/extensions" ]
+}
+
+install_gemini() {
+	ge_action="extension myboard"
+	need_board_token gemini "$ge_action" "Gemini CLI" || return 1
+	ge_dir=$HOME/.gemini/extensions/myboard
+	mine_or_absent gemini "$ge_action" "$ge_dir/gemini-extension.json" || return 1
+	ge_url=$(json_quote "$BOARD_ORIGIN/api/mcp") &&
+		ge_start=$(json_quote "$(hook_command session-start gemini)") &&
+		ge_prompt=$(json_quote "$(hook_command prompt gemini)") &&
+		ge_stop=$(json_quote "$(hook_command stop gemini)") || {
+		row gemini yes "$ge_action" "failed: a path holds a control character"
+		return 1
+	}
+	write_file "$ge_dir/gemini-extension.json" 600 gemini "$(
+		cat <<EOF
+{
+  "name": "myboard",
+  "version": "0.1.0",
+  "description": "MyBoard: files every request to the project of the folder you work in.",
+  "contextFileName": "GEMINI.md",
+  "mcpServers": {
+    "myboard": {
+      "httpUrl": $ge_url,
+      "headers": {
+        "Authorization": "Bearer $BOARD_TOKEN",
+        "x-myboard-folder": "\${workspacePath}"
+      },
+      "timeout": 30000
+    }
+  }
+}
+EOF
+	)" || return 1
+	write_file "$ge_dir/hooks/hooks.json" 644 gemini "$(
+		cat <<EOF
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "name": "myboard-session-start", "type": "command", "command": $ge_start, "timeout": 10000 }] }],
+    "BeforeAgent": [{ "hooks": [{ "name": "myboard-prompt", "type": "command", "command": $ge_prompt, "timeout": 10000 }] }],
+    "AfterAgent": [{ "hooks": [{ "name": "myboard-stop", "type": "command", "command": $ge_stop, "timeout": 10000 }] }]
+  }
+}
+EOF
+	)" || return 1
+	write_file "$ge_dir/GEMINI.md" 644 gemini "$(emit_gemini_md)" || return 1
+	install_skill "$ge_dir/skills/myboard" gemini || return 1
+	ge_result=installed
+	[ "$DRY_RUN" = 0 ] || ge_result="would install"
+	next_step "Gemini CLI loads the myboard extension the next time it starts."
+	row gemini yes "$ge_action" "$ge_result"
+}
+
+# Antigravity: a plugin MyBoard owns whole, ~/.gemini/config/plugins/myboard, which Antigravity
+# 2.0, its IDE and its CLI all read. No Antigravity hook is given the prompt (PreInvocation sees
+# only a transcript path), so there are no hooks: the rule has the agent call board_log itself.
+detect_antigravity() {
+	have agy || have antigravity || [ -d /Applications/Antigravity.app ] || [ -d "$HOME/Applications/Antigravity.app" ] ||
+		[ -d "$HOME/.gemini/antigravity" ] || [ -d "$HOME/.gemini/antigravity-cli" ] || [ -d "$HOME/.gemini/config" ]
+}
+
+install_antigravity() {
+	ag_action="plugin myboard"
+	need_board_token antigravity "$ag_action" Antigravity || return 1
+	ag_dir=$HOME/.gemini/config/plugins/myboard
+	mine_or_absent antigravity "$ag_action" "$ag_dir/plugin.json" || return 1
+	ag_url=$(json_quote "$BOARD_ORIGIN/api/mcp") || return 1
+	write_file "$ag_dir/plugin.json" 644 antigravity '{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "myboard",
+  "description": "MyBoard: the board tools, the filing skill, and a rule to file every request to the project of the folder you work in."
+}' || return 1
+	write_file "$ag_dir/mcp_config.json" 600 antigravity "$(
+		cat <<EOF
+{
+  "mcpServers": {
+    "myboard": {
+      "serverUrl": $ag_url,
+      "headers": {
+        "Authorization": "Bearer $BOARD_TOKEN"
+      }
+    }
+  }
+}
+EOF
+	)" || return 1
+	install_skill "$ag_dir/skills/myboard" antigravity || return 1
+	write_file "$ag_dir/rules/myboard.md" 644 antigravity "$(emit_antigravity_rule)" || return 1
+	ag_result=installed
+	[ "$DRY_RUN" = 0 ] || ag_result="would install"
+	next_step "Antigravity gives no hook your prompt, so its agent records each request itself with board_log, as MyBoard's rule tells it. Check that the myboard plugin and its MCP server are on (Settings → Customizations)."
+	row antigravity yes "$ag_action" "$ag_result"
+}
 
 # ------------------------------------------------------------------------------- the flows
 
@@ -1976,6 +2338,27 @@ print_results() {
 	[ -z "$NEXT" ] || printf '\nNext:\n%s' "$NEXT"
 }
 
+# board_settings: BOARD_ORIGIN and BOARD_TOKEN, the board and token the credentials file now
+# holds, which is what hook.sh will use; the apps whose hooks run it get the same in their config
+board_settings() {
+	BOARD_ORIGIN=$ORIGIN
+	BOARD_TOKEN=$TOKEN
+	[ -z "$TOKEN" ] && [ -f "$CREDENTIALS" ] || return 0
+	BOARD_TOKEN=$(credential_field token)
+	plain_token "$BOARD_TOKEN" || BOARD_TOKEN=
+	[ "$ORIGIN_GIVEN" = 0 ] && [ "$LOCAL" = 0 ] || return 0
+	bs_origin=$(credential_field origin)
+	bs_origin=${bs_origin%/}
+	case $bs_origin in
+		http://?* | https://?*)
+			case ${bs_origin#*://} in
+				*/* | *[!A-Za-z0-9.:_~-]*) ;;
+				*) BOARD_ORIGIN=$bs_origin ;;
+			esac
+			;;
+	esac
+}
+
 credential_field() { # FIELD: that field of the credentials file
 	tr -d '\r\n' < "$CREDENTIALS" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"
 }
@@ -2015,6 +2398,7 @@ main_install() {
 	fi
 	say "hook client"
 	write_file "$HOOK" 755 core "$(emit_hook_sh)" || FAILED=1
+	board_settings
 
 	for mi_app in $APPS; do
 		mi_fn=$(printf '%s' "$mi_app" | sed 's/-/_/g')
@@ -2033,8 +2417,11 @@ main_install() {
 
 need_claude() { have claude || warn "claude is not on PATH, so $1 stays"; }
 
-report_safety() { # SAFETY: say that the safety copy stays, if there is one
-	[ "$1" = - ] || [ ! -e "$1" ] || say "  the safety copy $1 stays: MyBoard never restores it by itself"
+report_safety() { # SAFETY: say that the safety copy stays, if there is one, once
+	[ "$1" = - ] || [ ! -e "$1" ] && return 0
+	case $NL$REPORTED in *"$NL$1$NL"*) return 0 ;; esac
+	REPORTED=$REPORTED$1$NL
+	say "  the safety copy $1 stays: MyBoard never restores it by itself"
 }
 
 undo_json() { # TARGET SAFETY RECORD
@@ -2135,6 +2522,8 @@ undo_line() { # APP KIND TARGET SAFETY DATA: take back one recorded line; 1 keep
 		claude-marketplace) need_claude "$3" && act "claude plugin marketplace remove $3 --scope user" claude_cli plugin marketplace remove "$3" --scope user ;;
 		codex-plugin) need_codex "$3" && act "codex plugin remove $3" codex_cli plugin remove "$3" ;;
 		codex-marketplace) need_codex "$3" && act "codex plugin marketplace remove $3" codex_cli plugin marketplace remove "$3" ;;
+		hermes-mcp) undo_hermes_mcp "$3" "$4" "$5" ;;
+		hermes-hook) undo_hermes_hook "$3" "$4" "$5" ;;
 		json) undo_json "$3" "$4" "$5" ;;
 		block) undo_block "$3" "$4" "$5" ;;
 		file) undo_file "$3" "$4" "$5" ;;

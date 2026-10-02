@@ -72,14 +72,52 @@ it how.
 
 - **ChatGPT**: Settings → Security → Developer mode → Plugins → + → `https://board.founds.dev/api/mcp`,
   with OAuth.
-- **Cursor, Hermes, Gemini, Antigravity**: `install.sh` already detects them; their installers are
-  coming soon.
+- **Cursor, Hermes, Gemini CLI, Antigravity**: `install.sh` sets them up (below). They need the
+  board token, because their hooks reach the board through `~/.myboard/hook.sh`.
+
+### Cursor
+
+`sh install.sh --token-file <file> --only cursor` key-merges `~/.cursor/mcp.json` (the `myboard`
+server, with the token and `x-myboard-folder: ${workspaceFolder}`) and `~/.cursor/hooks.json`
+(`sessionStart`, `beforeSubmitPrompt` and `stop` run `hook.sh`). It also adds the skill to
+`~/.cursor/skills/myboard` and a rule, `~/.cursor/rules/myboard.mdc`. Cursor's prompt hook cannot
+hand the agent the project, so the rule tells it to call `board_open`. Turn the server on when
+Cursor asks.
+
+Cursor's "Include Third-Party Plugins, Skills, and Other Configs" setting, on by default, can load
+the Claude Code plugin as well. The board drops a prompt captured twice within 10 s, or turn the
+setting off. To add only the cloud board's MCP server, without hooks, use one of the links in
+`cursor/install-links.txt`.
+
+### Hermes
+
+`sh install.sh --token-file <file> --only hermes` sets `mcp_servers.myboard` and
+`hooks.pre_llm_call` with `hermes config set`, puts the token in Hermes's `.env` as
+`MCP_MYBOARD_API_KEY`, and adds the skill to `~/.hermes/skills/myboard`. Hermes rewrites
+`config.yaml` whole when it saves, dropping comments, so MyBoard edits it only through Hermes and
+keeps a safety copy first.
+
+Then start `hermes` once in a terminal and answer **y** at "Allow this hook to run?". Hermes asks
+once per hook, and `hermes -z`, cron and the gateway never ask, so until then nothing is captured.
+
+### Gemini CLI and Antigravity
+
+`sh install.sh --token-file <file> --only gemini,antigravity` writes:
+
+- **Gemini CLI**: the extension `~/.gemini/extensions/myboard`, with the MCP server, the skill,
+  `GEMINI.md`, and hooks on `SessionStart`, `BeforeAgent` and `AfterAgent`. Gemini loads it at its
+  next start.
+- **Antigravity**: the plugin `~/.gemini/config/plugins/myboard`, with the MCP server, the skill
+  and an always-on rule. No Antigravity hook is given your prompt, so the rule has the agent
+  record each request with `board_log`.
+
+What each app sends and expects is in [docs/clients.md](docs/clients.md).
 
 ### Every app at once: install.sh
 
 `install.sh` sets up this machine: it writes the token to `~/.myboard/credentials` (mode 600),
-installs the hook client `~/.myboard/hook.sh`, then connects every app it detects. Today that
-means Claude Code and Codex; the other apps are detected and reported as coming.
+installs the hook client `~/.myboard/hook.sh`, then connects every app it detects: Claude Code,
+Codex, Cursor, Hermes, Gemini CLI and Antigravity.
 
 The board serves it, so one line does it all:
 
@@ -105,7 +143,9 @@ macOS, osascript, and needs no `jq`.
 What it adds is recorded in `~/.myboard/installed`, and `--uninstall` takes back exactly that:
 - in a JSON file, the keys and array items it added, unless you changed them since (those stay,
   and it says so); a value it replaced gets the old one back;
-- in a YAML, TOML or Markdown file, the block between its marker lines;
+- in a YAML, TOML, Markdown or `.env` file, the block between its marker lines;
+- in Hermes's `config.yaml`, the `mcp_servers.myboard` and `hooks.pre_llm_call` it set, with
+  `hermes config unset`, unless you changed them since;
 - a file it wrote whole is deleted if unchanged, else kept aside as `<file>.<time>.yours`.
 
 Before its first edit of a file you had, it keeps a safety copy, `<file>.<time>.bak`. It never
@@ -130,6 +170,8 @@ and always exits 0, so a board that is down never breaks the app.
 | `installer/install.src.sh` | The installer's source. `build` renders it into `install.sh`, with `hook.sh`, the skill, the JSON editor and the origin inside. |
 | `installer/json/` | The JSON editor `install.sh` uses: `core.js` (with `node.js` or `jxa.js` for osascript) and the same in `engine.py`. |
 | `install.sh` | The installer, one self-contained file. Generated: edit its source, not it. |
+| `cursor/`, `gemini/`, `antigravity/` | The Cursor rule and install links, Gemini's `GEMINI.md`, Antigravity's rule: `build` puts the first three into `install.sh` and writes the links. |
+| `docs/clients.md` | What each app sends the board and expects back, with sources: the contract for the board's hook answers. |
 | `test/install-test.sh` | Tests for `hook.sh` and `install.sh`: a fake HOME, stub apps, a stub board. |
 | `ORIGIN` | The board origin, stamped into `plugins/myboard/`, `codex/myboard/`, `install.sh`, the skill and this README. |
 

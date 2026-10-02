@@ -21,6 +21,8 @@
 //      client "codex" and a timeout; its .mcp.json points myboard at <ORIGIN>/api/mcp, or at
 //      http://127.0.0.1:4137/api/mcp with an http_headers_helper that is run here against a
 //      fake HOME and must print the bearer header for a plain token and {} for anything else
+//  10. cursor/install-links.txt is current: both links install <ORIGIN>/api/mcp as myboard; and
+//      the Cursor rule, the Antigravity rule and GEMINI.md have the frontmatter their apps need
 //
 // The zip's reproducibility is checked by build.mjs, which builds it twice.
 // Usage: node scripts/validate.mjs
@@ -284,6 +286,33 @@ for (const name of CODEX_PLUGINS) {
   }
   if (existsSync(join(dir, 'bin'))) problem(`${rel(dir)}/bin exists`)
   if (problems.length === at) ok(`${rel(dir)}: ${name}, hooks ${Object.keys(CODEX_HOOKS).join(' and ')} on ${SERVER}, server at ${server.url}`)
+}
+
+// 10. Cursor's install links (build.mjs writes them from ORIGIN) and the per-app context files
+const linkPath = join(repo, 'cursor', 'install-links.txt')
+const links = existsSync(linkPath) ? readFileSync(linkPath, 'utf8').split('\n').filter((l) => /^(cursor|https):\/\//.test(l)) : []
+const wantServer = JSON.stringify({ url: `${origin}/api/mcp`, headers: { 'x-myboard-folder': '${workspaceFolder}' } })
+const decoded = links.map((link) => {
+  try {
+    const url = new URL(link)
+    const config = (url.searchParams.get('config') ?? '').replace(/%2B/g, '+') // the cursor:// link's extra step
+    return [url.searchParams.get('name'), Buffer.from(config, 'base64').toString('utf8')]
+  } catch {
+    return [null, null]
+  }
+})
+if (links.length !== 2) problem(`${rel(linkPath)} must hold the cursor:// and the https:// install link; run node scripts/build.mjs`)
+else if (decoded.some(([name, config]) => name !== SERVER || config !== wantServer)) {
+  problem(`${rel(linkPath)} does not install ${wantServer} as "${SERVER}"; run node scripts/build.mjs`)
+} else ok(`${rel(linkPath)}: both links install ${wantServer}`)
+for (const [path, must] of [
+  ['cursor/rules/myboard.mdc', /^---\n[\s\S]*\nalwaysApply: true\n[\s\S]*?---\n/],
+  ['antigravity/rules/myboard.md', /^---\ntrigger: always_on\n[\s\S]*?---\n/],
+  ['gemini/GEMINI.md', /^# MyBoard\n/],
+]) {
+  const text = existsSync(join(repo, path)) ? readFileSync(join(repo, path), 'utf8') : ''
+  if (!must.test(text)) problem(`${path} is missing or lacks ${must}`)
+  else ok(`${path} has its frontmatter`)
 }
 
 if (problems.length) {

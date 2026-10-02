@@ -3,6 +3,8 @@
 //   @@ORIGIN@@       the origin in ORIGIN
 //   @@HOOK_SH@@      shared/hook.sh, in a heredoc
 //   @@SKILL_MD@@     shared/skills/myboard/SKILL.md, in a heredoc
+//   @@CURSOR_RULE@@, @@GEMINI_MD@@, @@ANTIGRAVITY_RULE@@   cursor/rules/myboard.mdc,
+//                    gemini/GEMINI.md and antigravity/rules/myboard.md, in heredocs
 //   @@JSON_NODE@@    installer/json/core.js + node.js, in single quotes
 //   @@JSON_JXA@@     installer/json/core.js + jxa.js, in single quotes
 //   @@JSON_PYTHON@@  installer/json/engine.py, in single quotes
@@ -29,6 +31,9 @@ export function renderInstaller(repo) {
     '@@ORIGIN@@': read('ORIGIN').trim(),
     '@@HOOK_SH@@': heredoc('shared/hook.sh', 'MYBOARD_EMBEDDED_HOOK_SH'),
     '@@SKILL_MD@@': heredoc('shared/skills/myboard/SKILL.md', 'MYBOARD_EMBEDDED_SKILL_MD'),
+    '@@CURSOR_RULE@@': heredoc('cursor/rules/myboard.mdc', 'MYBOARD_EMBEDDED_CURSOR_RULE'),
+    '@@GEMINI_MD@@': heredoc('gemini/GEMINI.md', 'MYBOARD_EMBEDDED_GEMINI_MD'),
+    '@@ANTIGRAVITY_RULE@@': heredoc('antigravity/rules/myboard.md', 'MYBOARD_EMBEDDED_ANTIGRAVITY_RULE'),
     '@@JSON_NODE@@': quoted('installer/json/core.js', 'installer/json/node.js'),
     '@@JSON_JXA@@': quoted('installer/json/core.js', 'installer/json/jxa.js'),
     '@@JSON_PYTHON@@': quoted('installer/json/engine.py'),

@@ -1,0 +1,12 @@
+---
+description: MyBoard files every request to the project of the folder you work in
+alwaysApply: true
+---
+
+MyBoard is connected through the `myboard` MCP server, and Cursor's hooks capture each prompt you
+are given. Those hooks cannot add to your context, so:
+
+- If your context has no line starting `MyBoard — this folder files to`, call
+  `board_open({folder: "<the workspace folder>"})` once, before any other board tool.
+- File each request as the `myboard` skill says, and close it with `board_request_close`.
+- If no `board_*` tool is available, MyBoard is not connected in Cursor: say so.

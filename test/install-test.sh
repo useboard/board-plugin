@@ -39,8 +39,9 @@ lines() { grep -c -x -F -- "$2" "$1" 2>/dev/null; }
 mode() { ls -ld "$1" | cut -c1-10; }
 section() { printf '\n== %s\n' "$1"; }
 one_line() { [ -n "$1" ] && [ "$(printf '%s\n' "$1" | wc -l | tr -d ' ')" = 1 ]; }
-# jtrue FILE EXPRESSION: the JavaScript EXPRESSION is true of the JSON in FILE (as d)
-jtrue() { node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(eval(process.argv[2]) ? 0 : 1)' "$1" "$2" 2>/dev/null; }
+# jtrue FILE EXPRESSION [ARG...]: the JavaScript EXPRESSION is true of the JSON in FILE (as d);
+# the ARGs are process.argv[3...]
+jtrue() { node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(eval(process.argv[2]) ? 0 : 1)' "$@" 2>/dev/null; }
 
 # ------------------------------------------------------------------------------- stub board
 cat > "$RUN/board.js" <<'EOF'
@@ -331,7 +332,50 @@ case "$*" in
   *) echo "stub codex: unexpected: $*" >&2; exit 2 ;;
 esac
 EOF
-printf '#!/bin/sh\nprintf "hermes %%s\\n" "$*" >> "$STUB_LOG"\n' > "$STUBS/hermes"
+NODE_BIN=$(command -v node)
+{ printf '#!%s\n' "$NODE_BIN"; cat <<'EOF'; } > "$STUBS/hermes"
+// Stub hermes (0.20.4): logs its argv and answers `config path|env-path|get --json|set|unset`.
+// config.yaml is kept as JSON in $STUB_STATE/hermes-config.json; it reads raw, like Hermes's set.
+const fs = require('fs')
+const args = process.argv.slice(2)
+fs.appendFileSync(process.env.STUB_LOG, `hermes ${args.join(' ')}\n`)
+const home = process.env.HERMES_HOME || `${process.env.HOME}/.hermes`
+const state = `${process.env.STUB_STATE}/hermes-config.json`
+fs.mkdirSync(process.env.STUB_STATE, { recursive: true })
+const load = () => (fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, 'utf8')) : {})
+const save = (c) => fs.writeFileSync(state, JSON.stringify(c, null, 2))
+const walk = (c, key) => key.split('.').reduce((o, k) => (o && typeof o === 'object' && k in o ? o[k] : undefined), c)
+// Python's json.dumps: ", " and ": " separators, non-ASCII kept.
+const dumps = (v) => JSON.stringify(v).replace(/("(?:[^"\\]|\\.)*")|([,:])/g, (m, s, p) => s || `${p} `)
+const [cmd, sub, ...rest] = args
+if (cmd !== 'config') { console.error(`stub hermes: unexpected: ${args.join(' ')}`); process.exit(2) }
+if (sub === 'path') console.log(`${home}/config.yaml`)
+else if (sub === 'env-path') console.log(`${home}/.env`)
+else if (sub === 'get' && rest[0] === '--json') {
+  const v = walk(load(), rest[1])
+  if (v === undefined) { console.error(`Config key not set: ${rest[1]}`); process.exit(1) }
+  console.log(dumps(v))
+} else if (sub === 'set') {
+  const c = load(), keys = rest[0].split('.'), last = keys.pop()
+  let o = c
+  for (const k of keys) o = o[k] && typeof o[k] === 'object' ? o[k] : (o[k] = {})
+  o[last] = JSON.parse(rest[1])
+  save(c)
+  console.log(`✓ Set ${rest[0]}`)
+} else if (sub === 'unset') {
+  const c = load(), keys = rest[0].split('.'), last = keys.pop()
+  const parent = keys.length ? walk(c, keys.join('.')) : c
+  if (!parent || !(last in parent)) { console.error(`Config key not set: ${rest[0]}`); process.exit(1) }
+  delete parent[last]
+  if (keys.length && !Object.keys(parent).length) {
+    // Hermes drops a mapping left empty, as `hermes config unset mcp_servers.x` does.
+    const pk = keys.pop()
+    delete (keys.length ? walk(c, keys.join('.')) : c)[pk]
+  }
+  save(c)
+  console.log(`✓ Unset ${rest[0]}`)
+} else { console.error(`stub hermes: unexpected: ${args.join(' ')}`); process.exit(2) }
+EOF
 chmod +x "$STUBS/claude" "$STUBS/codex" "$STUBS/hermes"
 
 # inst NAME ARGS...: run install.sh against fake home homes/NAME (or $IHOME), with the stubs on
@@ -547,6 +591,207 @@ IPATH=
 check "codex uninstall without codex on PATH: says so and keeps the record" \
   sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "codex is not on PATH" && grep -q codex-plugin "$3"' \
   sh "$CODE" "$OUT" "$RUN/homes/codex-gone/.myboard/installed"
+
+# ----------------------------------------------------------------------------------- Hermes
+section "install.sh: Hermes (run with $ISH)"
+HH2=$RUN/homes/hermes
+HCMD="'$HH2/.myboard/hook.sh' prompt hermes"
+mkdir -p "$HH2/.hermes"
+printf '# my own config\nmodel:\n  default: x\n' > "$HH2/.hermes/config.yaml"
+printf 'OPENROUTER_API_KEY=keep-me\n' > "$HH2/.hermes/.env"
+chmod 600 "$HH2/.hermes/.env"
+inst hermes --yes --token-file "$RUN/token-file" --only hermes
+HS=$RUN/stub-hermes/hermes-config.json
+check "hermes: exits 0" test "$CODE" -eq 0
+check "hermes: mcp_servers.myboard is the board, its token by reference, the folder by \${workspaceFolder}" \
+  jtrue "$HS" "JSON.stringify(d.mcp_servers.myboard) === JSON.stringify({url: '$ORIGIN/api/mcp', headers: {Authorization: 'Bearer \${MCP_MYBOARD_API_KEY}', 'x-myboard-folder': '\${workspaceFolder}'}})"
+check "hermes: hooks.pre_llm_call runs hook.sh prompt hermes, through shlex" \
+  jtrue "$HS" "JSON.stringify(d.hooks.pre_llm_call) === JSON.stringify([{command: process.argv[3], timeout: 10}])" "$HCMD"
+check "hermes: the token is in .env as MCP_MYBOARD_API_KEY, between MyBoard's markers, mode 600 kept" \
+  sh -c '[ "$(cat "$1")" = "$(printf "OPENROUTER_API_KEY=keep-me\n# >>> myboard >>>\nMCP_MYBOARD_API_KEY=%s\n# <<< myboard <<<" "$2")" ] && [ "$(ls -l "$1" | cut -c1-10)" = "-rw-------" ]' \
+  sh "$HH2/.hermes/.env" "$TOKEN"
+check "hermes: the skill is in ~/.hermes/skills/myboard" cmp -s "$HH2/.hermes/skills/myboard/SKILL.md" "$REPO/shared/skills/myboard/SKILL.md"
+check "hermes: config.yaml gets a safety copy before Hermes rewrites it" \
+  sh -c 'set -- "$1"/config.yaml.*.bak; [ $# -eq 1 ] && grep -q "my own config" "$1"' sh "$HH2/.hermes"
+check "hermes: says Hermes asks once before it runs the hook" has "$OUT" "Allow this hook to run?"
+inst hermes --yes --only hermes
+check "hermes again: exits 0 and sets nothing twice" \
+  sh -c '[ "$1" -eq 0 ] && [ "$(grep -c "config set mcp_servers.myboard" "$2")" = 1 ] && [ "$(grep -c "config set hooks.pre_llm_call" "$2")" = 1 ]' sh "$CODE" "$RUN/stub-hermes.log"
+inst hermes --yes --dry-run --uninstall
+check "hermes dry run uninstall: unsets nothing" sh -c '! grep -q "config unset" "$1"' sh "$RUN/stub-hermes.log"
+inst hermes --yes --uninstall
+check "hermes uninstall: exits 0" test "$CODE" -eq 0
+check "hermes uninstall: Hermes's config is back as it was" jtrue "$HS" "Object.keys(d).length === 0"
+check "hermes uninstall: .env keeps only the person's lines" test "$(cat "$HH2/.hermes/.env")" = "OPENROUTER_API_KEY=keep-me"
+check "hermes uninstall: the skill is gone" test ! -e "$HH2/.hermes/skills/myboard"
+
+mkdir -p "$RUN/stub-hermes-theirs"
+printf '{"mcp_servers":{"myboard":{"url":"https://someone.else/mcp"}}}' > "$RUN/stub-hermes-theirs/hermes-config.json"
+inst hermes-theirs --yes --token "$TOKEN" --only hermes
+check "hermes: an MCP server named myboard that is not MyBoard's: stops, says so, changes nothing" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "hermes mcp remove myboard" && ! grep -q "config set" "$3" && [ ! -e "$4" ]' \
+  sh "$CODE" "$OUT" "$RUN/stub-hermes-theirs.log" "$RUN/homes/hermes-theirs/.hermes/.env"
+
+mkdir -p "$RUN/stub-hermes-hooks"
+printf '{"hooks":{"pre_llm_call":[{"command":"/usr/local/bin/their-hook.sh"}]}}' > "$RUN/stub-hermes-hooks/hermes-config.json"
+inst hermes-hooks --yes --token "$TOKEN" --only hermes
+check "hermes: pre_llm_call hooks already there are never rewritten: the hook is left to add by hand" \
+  sh -c '[ "$1" -ne 0 ] && ! grep -q "config set hooks" "$2" && grep -q "config set mcp_servers.myboard" "$2" && printf "%s" "$3" | grep -q "by hand"' \
+  sh "$CODE" "$RUN/stub-hermes-hooks.log" "$OUT"
+check "... and its other hook is untouched" jtrue "$RUN/stub-hermes-hooks/hermes-config.json" "d.hooks.pre_llm_call.length === 1 && d.hooks.pre_llm_call[0].command === '/usr/local/bin/their-hook.sh'"
+
+inst hermes-notoken --yes --only hermes
+check "hermes without a token: refuses, saying how to give one, changing nothing" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q -- "--token-file" && ! grep -q "config set" "$3" 2>/dev/null' sh "$CODE" "$OUT" "$RUN/stub-hermes-notoken.log"
+
+inst hermes-local --yes --local --token "$TOKEN" --only hermes
+check "hermes local: the server is the Mac app's" \
+  jtrue "$RUN/stub-hermes-local/hermes-config.json" "d.mcp_servers.myboard.url === 'http://127.0.0.1:4137/api/mcp'"
+
+inst hermes-dry --dry-run --token "$TOKEN" --only hermes
+check "hermes dry run: sets nothing, writes nothing" \
+  sh -c '[ "$1" -eq 0 ] && ! grep -q "config set" "$2" && [ -z "$(find "$3" -mindepth 1 -print)" ]' sh "$CODE" "$RUN/stub-hermes-dry.log" "$RUN/homes/hermes-dry"
+
+inst hermes-changed --yes --token "$TOKEN" --only hermes
+node -e 'const f=process.argv[1],fs=require("fs"),d=JSON.parse(fs.readFileSync(f,"utf8")); d.mcp_servers.myboard.url="https://mine.example/mcp"; d.hooks.pre_llm_call.push({command:"/mine.sh"}); fs.writeFileSync(f,JSON.stringify(d))' "$RUN/stub-hermes-changed/hermes-config.json"
+inst hermes-changed --yes --uninstall
+check "hermes uninstall after the person changed things: keeps them, says so, and keeps the record" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "mcp_servers.myboard" && printf "%s" "$2" | grep -q "by hand" && grep -q hermes-hook "$3"' \
+  sh "$CODE" "$OUT" "$RUN/homes/hermes-changed/.myboard/installed"
+check "... and both of the person's entries are still there" \
+  jtrue "$RUN/stub-hermes-changed/hermes-config.json" "d.mcp_servers.myboard.url === 'https://mine.example/mcp' && d.hooks.pre_llm_call.length === 2"
+
+# ----------------------------------------------------------------------------------- Cursor
+section "install.sh: Cursor (run with $ISH)"
+CH2=$RUN/homes/cursor
+mkdir -p "$CH2/.cursor"
+printf '{\n  "mcpServers": {\n    "theirs": {\n      "url": "https://t.example/mcp"\n    }\n  }\n}\n' > "$CH2/.cursor/mcp.json"
+printf '{\n  "version": 1,\n  "hooks": {\n    "stop": [\n      {\n        "command": "./their-stop.sh"\n      }\n    ]\n  }\n}\n' > "$CH2/.cursor/hooks.json"
+cp "$CH2/.cursor/mcp.json" "$RUN/cursor-mcp.before"
+cp "$CH2/.cursor/hooks.json" "$RUN/cursor-hooks.before"
+inst cursor --yes --token-file "$RUN/token-file" --only cursor
+CQ="'$CH2/.myboard/hook.sh'"
+check "cursor: exits 0" test "$CODE" -eq 0
+check "cursor: mcp.json gets myboard with the bearer and \${workspaceFolder}, beside their server" \
+  jtrue "$CH2/.cursor/mcp.json" "d.mcpServers.theirs.url === 'https://t.example/mcp' && JSON.stringify(d.mcpServers.myboard) === JSON.stringify({url: '$ORIGIN/api/mcp', headers: {Authorization: 'Bearer $TOKEN', 'x-myboard-folder': '\${workspaceFolder}'}})"
+check "cursor: hooks.json runs hook.sh on sessionStart, beforeSubmitPrompt and stop, after their hook" \
+  jtrue "$CH2/.cursor/hooks.json" "d.version === 1 && d.hooks.sessionStart[0].command === process.argv[3] + ' session-start cursor' && d.hooks.beforeSubmitPrompt[0].command === process.argv[3] + ' prompt cursor' && d.hooks.stop.length === 2 && d.hooks.stop[0].command === './their-stop.sh' && d.hooks.stop[1].command === process.argv[3] + ' stop cursor'" "$CQ"
+check "cursor: the skill and an always-applied rule" \
+  sh -c 'cmp -s "$1/skills/myboard/SKILL.md" "$2" && grep -q "alwaysApply: true" "$1/rules/myboard.mdc"' sh "$CH2/.cursor" "$REPO/shared/skills/myboard/SKILL.md"
+check "cursor: notes that Cursor can also load the Claude Code plugin" has "$OUT" "Third-Party"
+inst cursor --yes --only cursor
+check "cursor again: changes nothing" sh -c '[ "$1" -eq 0 ] && [ "$(printf "%s" "$2" | grep -c "already has")" = 2 ]' sh "$CODE" "$OUT"
+inst cursor --yes --uninstall
+# jsame A B: the two files hold the same JSON
+jsame() { node -e 'const r = (f) => JSON.stringify(JSON.parse(require("fs").readFileSync(f, "utf8"))); process.exit(r(process.argv[1]) === r(process.argv[2]) ? 0 : 1)' "$1" "$2"; }
+cursor_back() { jsame "$CH2/.cursor/mcp.json" "$RUN/cursor-mcp.before" && jsame "$CH2/.cursor/hooks.json" "$RUN/cursor-hooks.before"; }
+check "cursor uninstall: mcp.json and hooks.json are back as they were" cursor_back
+check "cursor uninstall: the skill and rule are gone" sh -c '[ ! -e "$1/skills/myboard" ] && [ ! -e "$1/rules/myboard.mdc" ]' sh "$CH2/.cursor"
+
+mkdir -p "$RUN/homes/cursor-new/.cursor"
+inst cursor-new --yes --local --token "$TOKEN" --only cursor
+check "cursor, no config yet: new files, hooks.json with version 1, mcp.json mode 600 (it holds the token)" \
+  sh -c 'node -e "const d=require(process.argv[1]); process.exit(d.version===1?0:1)" "$1/hooks.json" && [ "$(ls -l "$1/mcp.json" | cut -c1-10)" = "-rw-------" ]' sh "$RUN/homes/cursor-new/.cursor"
+check "cursor local: the Mac app's board" jtrue "$RUN/homes/cursor-new/.cursor/mcp.json" "d.mcpServers.myboard.url === 'http://127.0.0.1:4137/api/mcp'"
+inst cursor-new --yes --uninstall
+check "cursor uninstall: files MyBoard created are removed" sh -c '[ -z "$(find "$1" -type f -print)" ]' sh "$RUN/homes/cursor-new/.cursor"
+
+mkdir -p "$RUN/homes/cursor-v2/.cursor"
+printf '{"version": 2, "hooks": {}}\n' > "$RUN/homes/cursor-v2/.cursor/hooks.json"
+inst cursor-v2 --yes --token "$TOKEN" --only cursor
+check "cursor: a hooks.json version of theirs is never changed" jtrue "$RUN/homes/cursor-v2/.cursor/hooks.json" "d.version === 2 && d.hooks.stop.length === 1"
+mkdir -p "$RUN/homes/cursor-empty/.cursor"
+: > "$RUN/homes/cursor-empty/.cursor/hooks.json"
+inst cursor-empty --yes --token "$TOKEN" --only cursor
+check "cursor: an empty hooks.json is no config yet, and gets version 1" jtrue "$RUN/homes/cursor-empty/.cursor/hooks.json" "d.version === 1"
+
+mkdir -p "$RUN/homes/cursor-notoken/.cursor"
+inst cursor-notoken --yes --only cursor
+check "cursor without a token: refuses and writes nothing" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q -- "--token-file" && [ -z "$(find "$3" -type f -print)" ]' sh "$CODE" "$OUT" "$RUN/homes/cursor-notoken/.cursor"
+
+mkdir -p "$RUN/homes/cursor-dry/.cursor"
+inst cursor-dry --dry-run --token "$TOKEN" --only cursor
+check "cursor dry run: writes nothing" sh -c '[ "$1" -eq 0 ] && [ -z "$(find "$2" -mindepth 1 -print)" ]' sh "$CODE" "$RUN/homes/cursor-dry/.cursor"
+
+# ----------------------------------------------------------------------------------- Gemini
+section "install.sh: Gemini CLI and Antigravity (run with $ISH)"
+GH=$RUN/homes/gemini
+mkdir -p "$GH/.gemini"
+printf '{}\n' > "$GH/.gemini/settings.json"
+inst gemini --yes --token-file "$RUN/token-file" --only gemini,antigravity
+GE=$GH/.gemini/extensions/myboard
+check "gemini: exits 0" test "$CODE" -eq 0
+check "gemini: the extension declares myboard over streamable HTTP, with the bearer and \${workspacePath}" \
+  jtrue "$GE/gemini-extension.json" "d.name === 'myboard' && d.version && d.contextFileName === 'GEMINI.md' && JSON.stringify(d.mcpServers.myboard) === JSON.stringify({httpUrl: '$ORIGIN/api/mcp', headers: {Authorization: 'Bearer $TOKEN', 'x-myboard-folder': '\${workspacePath}'}, timeout: 30000})"
+check "gemini: the manifest is mode 600 (it holds the token)" test "$(mode "$GE/gemini-extension.json")" = "-rw-------"
+check "gemini: hooks: SessionStart, BeforeAgent and AfterAgent run hook.sh for gemini" \
+  jtrue "$GE/hooks/hooks.json" "const c = (e) => d.hooks[e][0].hooks[0]; c('SessionStart').command === process.argv[3] + ' session-start gemini' && c('BeforeAgent').command === process.argv[3] + ' prompt gemini' && c('AfterAgent').command === process.argv[3] + ' stop gemini' && c('BeforeAgent').type === 'command' && c('BeforeAgent').timeout === 10000" "'$GH/.myboard/hook.sh'"
+check "gemini: GEMINI.md and the skill" sh -c 'cmp -s "$1/GEMINI.md" "$2/gemini/GEMINI.md" && cmp -s "$1/skills/myboard/SKILL.md" "$2/shared/skills/myboard/SKILL.md"' sh "$GE" "$REPO"
+check "antigravity: not detected without its folders" sh -c 'printf "%s\n" "$1" | grep -E -q "^antigravity +no "' sh "$OUT"
+
+GA=$RUN/homes/agy
+mkdir -p "$GA/.gemini/config"
+inst agy --yes --token "$TOKEN" --only antigravity
+AP=$GA/.gemini/config/plugins/myboard
+check "antigravity: the plugin manifest" jtrue "$AP/plugin.json" "d.name === 'myboard' && d['\$schema'] === 'https://antigravity.google/schemas/v1/plugin.json'"
+check "antigravity: mcp_config.json with serverUrl and the bearer, mode 600" \
+  sh -c 'node -e "const d=require(process.argv[1]); process.exit(JSON.stringify(d.mcpServers.myboard)===JSON.stringify({serverUrl:process.argv[2],headers:{Authorization:\"Bearer \"+process.argv[3]}})?0:1)" "$1/mcp_config.json" "$2" "$3" && [ "$(ls -l "$1/mcp_config.json" | cut -c1-10)" = "-rw-------" ]' \
+  sh "$AP" "$ORIGIN/api/mcp" "$TOKEN"
+check "antigravity: the skill, an always-on rule, and no hooks (no hook sees the prompt)" \
+  sh -c 'cmp -s "$1/skills/myboard/SKILL.md" "$2" && grep -q "^trigger: always_on" "$1/rules/myboard.md" && [ ! -e "$1/hooks.json" ]' sh "$AP" "$REPO/shared/skills/myboard/SKILL.md"
+check "antigravity: says the agent logs requests itself" has "$OUT" "board_log"
+inst agy --yes --uninstall
+check "antigravity uninstall: the plugin folder is gone, the config folder stays" sh -c '[ ! -e "$1/plugins" ] && [ -d "$1" ]' sh "$GA/.gemini/config"
+inst gemini --yes --uninstall
+check "gemini uninstall: the extension folder is gone, settings.json stays" sh -c '[ ! -e "$1/extensions" ] && [ -f "$1/settings.json" ]' sh "$GH/.gemini"
+
+GT=$RUN/homes/gemini-theirs
+mkdir -p "$GT/.gemini/extensions/myboard"
+printf '{"name":"myboard","version":"9.9.9"}\n' > "$GT/.gemini/extensions/myboard/gemini-extension.json"
+inst gemini-theirs --yes --token "$TOKEN" --only gemini
+check "gemini: an extension named myboard that is not MyBoard's: stops and leaves it" \
+  sh -c '[ "$1" -ne 0 ] && grep -q 9.9.9 "$2/gemini-extension.json" && [ ! -e "$2/hooks" ]' sh "$CODE" "$GT/.gemini/extensions/myboard"
+
+GN=$RUN/homes/gemini-notoken
+mkdir -p "$GN/.gemini/config"
+printf '{}\n' > "$GN/.gemini/settings.json"
+inst gemini-notoken --yes --only gemini,antigravity
+check "gemini and antigravity without a token: refuse and write nothing" \
+  sh -c '[ "$1" -ne 0 ] && [ ! -e "$2/extensions" ] && [ ! -e "$2/config/plugins" ]' sh "$CODE" "$GN/.gemini"
+
+IHOME="$RUN/homes/we ird \"dq\" 'sq' back\\slash \$(touch PWNED3)"
+mkdir -p "$IHOME/.cursor" "$IHOME/.gemini/config"
+printf '{}\n' > "$IHOME/.gemini/settings.json"
+inst weird2 --yes --token "$TOKEN" --only cursor,gemini,antigravity,hermes
+# weird_hooks: every hook command written runs the installed hook.sh, read back through a shell
+weird_hooks() {
+  node -e '
+    const fs = require("fs"), h = process.argv[1]
+    const cmds = [
+      ...Object.values(JSON.parse(fs.readFileSync(h + "/.cursor/hooks.json", "utf8")).hooks).map((g) => g[0].command),
+      ...Object.values(JSON.parse(fs.readFileSync(h + "/.gemini/extensions/myboard/hooks/hooks.json", "utf8")).hooks).map((g) => g[0].hooks[0].command),
+      ...JSON.parse(fs.readFileSync(process.argv[2], "utf8")).hooks.pre_llm_call.map((x) => x.command),
+    ]
+    process.stdout.write(cmds.join("\n") + "\n")' "$IHOME" "$RUN/stub-weird2/hermes-config.json" > "$RUN/weird-cmds" || return 1
+  [ "$(wc -l < "$RUN/weird-cmds" | tr -d ' ')" = 7 ] || return 1
+  while IFS= read -r c; do
+    # The first word, as a shell reads it, is the hook path; nothing else may run.
+    first=$(sh -c "set -- $c; printf '%s' \"\$1\"") || return 1
+    [ "$first" = "$IHOME/.myboard/hook.sh" ] || return 1
+  done < "$RUN/weird-cmds"
+}
+check "a HOME with spaces, quotes, a backslash and \$(...): Cursor, Gemini, Antigravity and Hermes install" \
+  sh -c '[ "$1" -eq 0 ] && node -e "JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\"))" "$2/.gemini/config/plugins/myboard/mcp_config.json"' sh "$CODE" "$IHOME"
+check "... and every hook command written names the hook path exactly" weird_hooks
+inst weird2 --yes --only cursor
+check "... and a second run finds its Cursor hooks again instead of adding them twice" \
+  jtrue "$IHOME/.cursor/hooks.json" "d.hooks.sessionStart.length === 1 && d.hooks.beforeSubmitPrompt.length === 1 && d.hooks.stop.length === 1"
+inst weird2 --yes --uninstall
+check "... and uninstalls, leaving their folders as they were" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -e "$2/.myboard" ] && [ -z "$(find "$2/.cursor" "$2/.gemini" -type f ! -name settings.json -print)" ]' sh "$CODE" "$IHOME"
+check "... and nothing in the path was ever run" sh -c '[ -z "$(find "$1" -name "PWNED*" -print)" ] && [ ! -e PWNED3 ]' sh "$RUN"
+IHOME=
 
 check "the token never appeared in the installer's output" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$SEEN.install"
 
@@ -817,6 +1062,11 @@ lib hooks <<'EOF'
 hook_command prompt cursor
 EOF
 check "hook_command: quotes the installed hook path" test "$OUT" = "'$RUN/homes/hooks/.myboard/hook.sh' prompt cursor"
+lib hooks <<'EOF'
+MYBOARD_HOME='/x/my board'; MB_HOME=$MYBOARD_HOME; HOOK=$MB_HOME/hook.sh; hook_command prompt hermes
+EOF
+check "hook_command with MYBOARD_HOME: env first, so a shell and a plain exec (Hermes) both run it" \
+  test "$OUT" = "env MYBOARD_HOME='/x/my board' '/x/my board/hook.sh' prompt hermes"
 lib hooks <<'EOF'
 hook_argv prompt codex
 EOF

@@ -1,0 +1,13 @@
+---
+trigger: always_on
+description: MyBoard files every request to the project of the folder you work in.
+---
+
+# MyBoard
+
+MyBoard is connected through the `myboard` MCP server. Antigravity has no hook that sees your
+prompts, so you record them yourself:
+
+- Before any other board tool, call `board_open({folder: "<the workspace folder>"})` once.
+- Call `board_log({text})` once for each request the person makes, not once per message.
+- File each request as the `myboard` skill says, and close it with `board_request_close`.
