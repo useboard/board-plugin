@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "validate": "node scripts/validate.mjs",
-    "set-origin": "node scripts/set-origin.mjs"
+    "set-origin": "node scripts/set-origin.mjs",
+    "test": "sh test/install-test.sh"
   }
 }

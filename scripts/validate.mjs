@@ -9,7 +9,8 @@
 //      refuses mcp_tool hooks there ("no MCP client context").
 //   5. .mcp.json declares the myboard server at <ORIGIN>/api/mcp (myboard), or at
 //      http://127.0.0.1:4137/api/mcp (myboard-local; not checked in a stamped copy, which has no .git)
-//   6. every .sh under plugins/ is executable, on disk and in the git index
+//   6. every .sh is executable, on disk and in the git index, and parses with sh -n; and
+//      install.sh is current: what build.mjs would render from its sources now
 //   7. no plugin has a top-level bin/ (claude.ai chat and Cowork refuse such a plugin)
 //   8. `claude plugin validate` passes for each plugin and for the marketplace (60 s limit each)
 //
@@ -20,6 +21,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { renderInstaller } from './render-installer.mjs'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SERVER = 'myboard'
@@ -164,13 +166,25 @@ for (const plugin of plugins) {
   else ok(`${rel(dir)}: no top-level bin/`)
 }
 
-// 6. Executable scripts
-for (const file of files(pluginsDir).filter((f) => f.endsWith('.sh'))) {
+// 6. Shell scripts: executable on disk and in git, and parse with sh -n
+for (const file of files(repo).filter((f) => f.endsWith('.sh'))) {
   const index = isRepo ? spawnSync('git', ['ls-files', '-s', '--', rel(file)], { cwd: repo, encoding: 'utf8' }) : null
   const mode = index?.stdout?.split(' ')[0] || null
+  const syntax = spawnSync('sh', ['-n', file], { encoding: 'utf8' })
   if ((statSync(file).mode & 0o111) === 0) problem(`${rel(file)} is not executable; chmod +x it`)
   else if (mode && mode !== '100755') problem(`${rel(file)} is in git as ${mode}, without its executable bit; git update-index --chmod=+x it`)
-  else ok(`${rel(file)} is executable${mode ? ', in git too' : ''}`)
+  else if (syntax.status !== 0) problem(`${rel(file)} does not parse: ${`${syntax.stderr}`.trim().split('\n')[0]}`)
+  else ok(`${rel(file)} is executable${mode ? ', in git too,' : ''} and parses`)
+}
+
+// 6b. install.sh is what build.mjs would render now
+try {
+  const want = renderInstaller(repo)
+  const have = existsSync(join(repo, 'install.sh')) ? readFileSync(join(repo, 'install.sh'), 'utf8') : null
+  if (have !== want) problem('install.sh is stale against installer/install.src.sh, shared/hook.sh, the skill or ORIGIN; run node scripts/build.mjs')
+  else ok('install.sh is current with installer/install.src.sh, shared/hook.sh, the skill and ORIGIN')
+} catch (error) {
+  problem(`install.sh cannot be rendered: ${error.message}`)
 }
 
 // 8. claude plugin validate

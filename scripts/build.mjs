@@ -8,13 +8,18 @@
 //      entry has the same fixed time and a normalised mode, entries go in sorted order, and
 //      `zip -X` leaves out extra attributes. It is built twice, and the build fails if the two
 //      archives differ.
+//   3. install.sh is rendered from installer/install.src.sh, with shared/hook.sh, the skill and
+//      the origin embedded (scripts/render-installer.mjs). It is committed, like the skill copies.
 //
 // Usage: node scripts/build.mjs
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from 'node:fs'
+import {
+  chmodSync, cpSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync,
+} from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { renderInstaller } from './render-installer.mjs'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const sharedSkills = join(repo, 'shared', 'skills')
@@ -84,3 +89,8 @@ if (again !== sha256) {
 }
 console.log(`zip    plugins/myboard/ -> dist/myboard.zip  sha256 ${sha256}  (built twice, identical)`)
 console.log(execFileSync('zip', ['-sf', zip], { encoding: 'utf8' }).trimEnd().replace(/^/gm, '       '))
+
+const installer = join(repo, 'install.sh')
+writeFileSync(installer, renderInstaller(repo))
+chmodSync(installer, 0o755)
+console.log('install.sh <- installer/install.src.sh + shared/hook.sh + shared/skills/myboard/SKILL.md + ORIGIN')

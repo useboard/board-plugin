@@ -5,9 +5,9 @@
 //   node scripts/set-origin.mjs <origin> --out <dir>    stamp a copy of the repo in <dir>, for local tests
 //        [--local-origin <origin>]                      ...and point the copy's myboard-local at another board
 //
-// ORIGIN holds the origin currently stamped. Every occurrence of it in README.md, plugins/myboard/**,
-// shared/** and every plugin's skills/** (the copies of shared/, so they cannot drift from it) is
-// replaced with <origin>, and ORIGIN is updated to match. Stamping must undo byte for byte, so it
+// ORIGIN holds the origin currently stamped. Every occurrence of it in README.md, install.sh,
+// installer/**, plugins/myboard/**, shared/** and every plugin's skills/** (the copies of shared/,
+// so they cannot drift from it) is replaced with <origin>, and ORIGIN is updated to match. Stamping must undo byte for byte, so it
 // refuses when <origin> already appears in those files for some other reason.
 //
 // myboard-local talks to the Mac app at 127.0.0.1:4137 and is never re-pointed in place. Only a
@@ -104,6 +104,8 @@ const writes = []
 const stampedFiles = [
   ...new Set([
     join(repo, 'README.md'),
+    join(repo, 'install.sh'),
+    ...files(join(repo, 'installer')),
     ...files(join(repo, 'plugins', 'myboard')),
     ...files(join(repo, 'shared')),
     ...readdirSync(join(repo, 'plugins'))

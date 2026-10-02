@@ -26,9 +26,10 @@ claude plugin install myboard-local@myboard --scope user
 ```
 
 It talks to the board in the Mac app at `http://127.0.0.1:4137`, with no Authenticate step. Its
-token comes from the MyBoard app's `/setup` screen, or from the installer (`install.sh --local`,
-landing in this repo next), and lives in `${MYBOARD_HOME:-~/.myboard}/credentials`, mode 600. To
-write that file by hand, with your token in place of `fb_…`:
+token comes from the MyBoard app's `/setup` screen, and lives in
+`${MYBOARD_HOME:-~/.myboard}/credentials`, mode 600. `sh install.sh --local --token <token>` writes
+that file and installs the plugin in one go (see below). To write the file by hand, with your
+token in place of `fb_…`:
 
 ```bash
 mkdir -p ~/.myboard
@@ -48,7 +49,29 @@ it how.
 
 - **ChatGPT**: Settings → Security → Developer mode → Plugins → + → `https://board.founds.dev/api/mcp`,
   with OAuth.
-- **Codex, Cursor, Hermes, Gemini, Antigravity**: installer coming — `install.sh`, landing in this repo next.
+- **Codex, Cursor, Hermes, Gemini, Antigravity**: `install.sh` already detects them; their
+  installers are coming soon.
+
+### Every app at once: install.sh
+
+`install.sh` sets up this machine: it writes the token to `~/.myboard/credentials` (mode 600),
+installs the hook client `~/.myboard/hook.sh`, then connects every app it detects. Today that
+means Claude Code; the other apps are detected and reported as coming.
+
+```bash
+sh install.sh --token <token>               # the cloud board
+sh install.sh --local --token <token>       # the board in the MyBoard Mac app
+sh install.sh --dry-run                     # print every step, change nothing
+sh install.sh --uninstall                   # take back what it added, restoring files it edited
+```
+
+`sh install.sh --help` lists the rest: `--origin`, `--only`, `--marketplace` and `--yes`. It
+records what it adds in `~/.myboard/installed`, backs up any file before it edits it, and needs no
+`jq`: it edits JSON with node, python3 or, on macOS, osascript.
+
+`hook.sh <event> <client>` is how apps whose hooks run a command reach the board. It reads the
+hook's JSON on stdin, posts it to `<origin>/api/agents/hook`, prints the board's answer (or `{}`),
+and always exits 0, so a board that is down never breaks the app.
 
 ## What is in it
 
@@ -57,7 +80,11 @@ it how.
 | `plugins/myboard/` | The cloud plugin. `.mcp.json` points at `https://board.founds.dev/api/mcp` (OAuth). |
 | `plugins/myboard-local/` | The Mac app plugin. `.mcp.json` points at `http://127.0.0.1:4137/api/mcp`; `scripts/token.sh` supplies the token. |
 | `shared/skills/myboard/` | The skill. `build` copies it into each plugin. |
-| `ORIGIN` | The board origin, stamped into `plugins/myboard/`, the skill and this README. |
+| `shared/hook.sh` | The hook client for apps whose hooks run a command. |
+| `installer/install.src.sh` | The installer's source. `build` renders it into `install.sh`, with `hook.sh`, the skill and the origin inside. |
+| `install.sh` | The installer, one self-contained file. Generated: edit its source, not it. |
+| `test/install-test.sh` | Tests for `hook.sh` and `install.sh`: a fake HOME, stub apps, a stub board. |
+| `ORIGIN` | The board origin, stamped into `plugins/myboard/`, `install.sh`, the skill and this README. |
 
 Both plugins carry the same two hooks, `mcp_tool` calls to the plugin's own server: `UserPromptSubmit`
 calls `board_capture`, and `Stop` calls `board_stop`. There is no `SessionStart` hook, because
@@ -66,8 +93,9 @@ Claude Code refuses `mcp_tool` hooks on that event.
 ## Develop
 
 ```bash
-npm run build                                # skill copies + dist/myboard.zip (reproducible)
-npm run validate                             # manifests, marketplace, skills, hooks, URLs, modes, no bin/, claude plugin validate
+npm run build                                # skill copies, dist/myboard.zip (reproducible), install.sh
+npm run validate                             # manifests, marketplace, skills, hooks, URLs, scripts, install.sh, claude plugin validate
+npm test                                     # hook.sh and install.sh against a fake HOME and stubs (MYBOARD_TEST_SHELL=dash too)
 npm run set-origin -- <origin>               # re-stamp the board origin in place
 npm run set-origin -- <origin> --out <dir>   # stamp a copy instead, for local tests
 npm run set-origin -- <origin> --out <dir> --local-origin <origin>   # the copy's myboard-local too
@@ -79,5 +107,6 @@ undo byte for byte, and re-points `myboard-local` only in a `--out` copy, never 
 `build` makes the zip from a staging copy with fixed file times, sorted entries and `zip -X`, builds
 it twice, and fails if the two archives differ, so the same sources always give the same sha256.
 
-Edit the skill in `shared/skills/myboard/`, never in a plugin's copy. Run `build`, then commit the
-copies with it: a marketplace installs straight from this repo.
+Edit the skill in `shared/skills/myboard/`, never in a plugin's copy, and the installer in
+`installer/install.src.sh`, never `install.sh`. Run `build`, then commit the generated files with
+their sources: a marketplace installs straight from this repo.
