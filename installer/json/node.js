@@ -12,6 +12,13 @@ var io = {
     try { mode = fs.statSync(from).mode & 4095; } catch (e) { /* a new file: 0600 */ }
     fs.writeFileSync(out, text, { mode: mode });
     fs.chmodSync(out, mode);
+  },
+  input: function () {
+    var vars = {}, prefix = "MYBOARD_JSON_VAR_";
+    Object.keys(process.env).forEach(function (k) {
+      if (k.indexOf(prefix) === 0) vars[k.slice(prefix.length)] = process.env[k];
+    });
+    return { record: process.env.MYBOARD_JSON_RECORD || "-", vars: vars };
   }
 };
 process.stdout.write(engine(process.argv.slice(1), io) + "\n");

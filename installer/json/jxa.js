@@ -16,6 +16,13 @@ var io = {
       throw new Refusal("cannot write " + out);
     }
     files.setAttributesOfItemAtPathError($({ NSFilePosixPermissions: mode }), out, null);
+  },
+  input: function () {
+    var env = ObjC.deepUnwrap($.NSProcessInfo.processInfo.environment), vars = {}, prefix = "MYBOARD_JSON_VAR_";
+    Object.keys(env).forEach(function (k) {
+      if (k.indexOf(prefix) === 0) vars[k.slice(prefix.length)] = env[k];
+    });
+    return { record: env.MYBOARD_JSON_RECORD || "-", vars: vars };
   }
 };
 function run(argv) { return engine(argv, io); }

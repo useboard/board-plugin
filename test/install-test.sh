@@ -561,6 +561,14 @@ check "codex: a Codex older than 0.149.0 is refused, saying how to update, addin
   sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "0.149.0" && printf "%s" "$2" | grep -q "npm i -g @openai/codex" && ! grep -q -E "marketplace|plugin" "$3"' \
   sh "$CODE" "$OUT" "$RUN/stub-codex-old.log"
 
+seed codex-pre codex-version "0.149.0-alpha.1"
+inst codex-pre --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+check "codex: a pre-release of 0.149.0 is older than 0.149.0, and refused" \
+  sh -c '[ "$1" -ne 0 ] && ! grep -q "plugin add" "$2"' sh "$CODE" "$RUN/stub-codex-pre.log"
+seed codex-next codex-version "0.150.0-beta.2"
+inst codex-next --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+check "codex: a pre-release of a later version is accepted" test "$(lines "$RUN/stub-codex-next.log" "codex plugin add myboard@myboard")" = 1
+
 inst codex-local --yes --local --token "$TOKEN" --marketplace "$REPO" --only codex
 check "codex local: plugin add myboard-local@myboard" test "$(lines "$RUN/stub-codex-local.log" "codex plugin add myboard-local@myboard")" = 1
 check "codex local: no sign-in step, the token comes from the credentials" \
@@ -632,6 +640,13 @@ check "hermes: an MCP server named myboard that is not MyBoard's: stops, says so
   sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "hermes mcp remove myboard" && ! grep -q "config set" "$3" && [ ! -e "$4" ]' \
   sh "$CODE" "$OUT" "$RUN/stub-hermes-theirs.log" "$RUN/homes/hermes-theirs/.hermes/.env"
 
+mkdir -p "$RUN/stub-hermes-stdio"
+printf '{"mcp_servers":{"myboard":{"command":"npx","args":["mcp-remote","https://x.example/mcp"]}}}' > "$RUN/stub-hermes-stdio/hermes-config.json"
+inst hermes-stdio --yes --token "$TOKEN" --only hermes
+check "hermes: a stdio MCP server named myboard (no url) is not MyBoard's either: stops, changes nothing" \
+  sh -c '[ "$1" -ne 0 ] && ! grep -q "config set" "$2"' sh "$CODE" "$RUN/stub-hermes-stdio.log"
+check "... and that server is untouched" jtrue "$RUN/stub-hermes-stdio/hermes-config.json" "d.mcp_servers.myboard.command === 'npx' && !d.mcp_servers.myboard.url"
+
 mkdir -p "$RUN/stub-hermes-hooks"
 printf '{"hooks":{"pre_llm_call":[{"command":"/usr/local/bin/their-hook.sh"}]}}' > "$RUN/stub-hermes-hooks/hermes-config.json"
 inst hermes-hooks --yes --token "$TOKEN" --only hermes
@@ -649,8 +664,9 @@ check "hermes local: the server is the Mac app's" \
   jtrue "$RUN/stub-hermes-local/hermes-config.json" "d.mcp_servers.myboard.url === 'http://127.0.0.1:4137/api/mcp'"
 
 inst hermes-dry --dry-run --token "$TOKEN" --only hermes
-check "hermes dry run: sets nothing, writes nothing" \
-  sh -c '[ "$1" -eq 0 ] && ! grep -q "config set" "$2" && [ -z "$(find "$3" -mindepth 1 -print)" ]' sh "$CODE" "$RUN/stub-hermes-dry.log" "$RUN/homes/hermes-dry"
+check "hermes dry run: never runs hermes (a first run would make its home), writes nothing, says what it would set" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -s "$2" ] && [ -z "$(find "$3" -mindepth 1 -print)" ] && printf "%s" "$4" | grep -q "would: hermes config set mcp_servers.myboard"' \
+  sh "$CODE" "$RUN/stub-hermes-dry.log" "$RUN/homes/hermes-dry" "$OUT"
 
 inst hermes-changed --yes --token "$TOKEN" --only hermes
 node -e 'const f=process.argv[1],fs=require("fs"),d=JSON.parse(fs.readFileSync(f,"utf8")); d.mcp_servers.myboard.url="https://mine.example/mcp"; d.hooks.pre_llm_call.push({command:"/mine.sh"}); fs.writeFileSync(f,JSON.stringify(d))' "$RUN/stub-hermes-changed/hermes-config.json"
@@ -704,6 +720,36 @@ mkdir -p "$RUN/homes/cursor-empty/.cursor"
 : > "$RUN/homes/cursor-empty/.cursor/hooks.json"
 inst cursor-empty --yes --token "$TOKEN" --only cursor
 check "cursor: an empty hooks.json is no config yet, and gets version 1" jtrue "$RUN/homes/cursor-empty/.cursor/hooks.json" "d.version === 1"
+
+mkdir -p "$RUN/homes/cursor-theirs/.cursor"
+printf '{"mcpServers":{"myboard":{"url":"https://my.own.example/mcp"}}}\n' > "$RUN/homes/cursor-theirs/.cursor/mcp.json"
+cp "$RUN/homes/cursor-theirs/.cursor/mcp.json" "$RUN/cursor-theirs.before"
+inst cursor-theirs --yes --token "$TOKEN" --only cursor
+check "cursor: an MCP server named myboard that is not MyBoard's: stops before changing anything" \
+  sh -c '[ "$1" -ne 0 ] && cmp -s "$2/mcp.json" "$3" && [ ! -e "$2/hooks.json" ] && printf "%s" "$4" | grep -q "myboard"' \
+  sh "$CODE" "$RUN/homes/cursor-theirs/.cursor" "$RUN/cursor-theirs.before" "$OUT"
+
+# A node first on PATH that logs its argv, so the token can be looked for in the JSON tool's.
+mkdir -p "$RUN/argv-bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "%s"\nexec "%s" "$@"\n' "$RUN/argv.log" "$NODE_BIN" > "$RUN/argv-bin/node"
+chmod +x "$RUN/argv-bin/node"
+mkdir -p "$RUN/homes/cursor-argv/.cursor"
+printf '{"mcpServers":{}}\n' > "$RUN/homes/cursor-argv/.cursor/mcp.json"
+chmod 644 "$RUN/homes/cursor-argv/.cursor/mcp.json"
+IPATH="$RUN/argv-bin:$STUBS:/usr/bin:/bin:/usr/sbin:/sbin"
+inst cursor-argv --yes --token-file "$RUN/token-file" --only cursor
+inst cursor-argv --yes --only cursor
+inst cursor-argv --yes --uninstall
+IPATH=
+check "cursor: the token never reaches the JSON tool's argv (ps), on install, re-run or uninstall" \
+  sh -c 'grep -q "mcpServers" "$1" && ! grep -q "$2" "$1"' sh "$RUN/argv.log" "$TOKEN"
+inst cursor-mode --yes --token "$TOKEN" --only cursor
+mkdir -p "$RUN/homes/cursor-mode/.cursor"
+printf '{"mcpServers":{}}\n' > "$RUN/homes/cursor-mode/.cursor/mcp.json"
+chmod 644 "$RUN/homes/cursor-mode/.cursor/mcp.json"
+inst cursor-mode --yes --token "$TOKEN" --only cursor
+check "cursor: an mcp.json others could read is made private once it holds the token, and says so" \
+  sh -c '[ "$(ls -l "$1" | cut -c1-10)" = "-rw-------" ] && printf "%s" "$2" | grep -q "mode 600"' sh "$RUN/homes/cursor-mode/.cursor/mcp.json" "$OUT"
 
 mkdir -p "$RUN/homes/cursor-notoken/.cursor"
 inst cursor-notoken --yes --only cursor
@@ -1066,7 +1112,28 @@ lib hooks <<'EOF'
 MYBOARD_HOME='/x/my board'; MB_HOME=$MYBOARD_HOME; HOOK=$MB_HOME/hook.sh; hook_command prompt hermes
 EOF
 check "hook_command with MYBOARD_HOME: env first, so a shell and a plain exec (Hermes) both run it" \
-  test "$OUT" = "env MYBOARD_HOME='/x/my board' '/x/my board/hook.sh' prompt hermes"
+  test "$OUT" = "env MYBOARD_HOME='/x/my board' /bin/sh '/x/my board/hook.sh' prompt hermes"
+mkdir -p "$RUN/eq=home"
+printf '#!/bin/sh\nprintf "ran %%s %%s\\n" "$1" "$2"\n' > "$RUN/eq=home/hook.sh"
+chmod +x "$RUN/eq=home/hook.sh"
+F=$RUN/eq=home
+lib hooks <<'EOF'
+MYBOARD_HOME=$F; MB_HOME=$F; HOOK=$MB_HOME/hook.sh; hook_command prompt hermes
+EOF
+EQCMD=$OUT
+check "hook_command: a MYBOARD_HOME with = in it still runs the hook, through a shell and through shlex" \
+  sh -c '[ "$(sh -c "$1")" = "ran prompt hermes" ] && [ "$(python3 -c "import shlex, subprocess, sys; subprocess.run(shlex.split(sys.argv[1]))" "$1")" = "ran prompt hermes" ]' sh "$EQCMD"
+lib rows <<'EOF'
+printf '%s' '[{"p":"/a \"b\" c\\d\/e \u0041\u00e9"}]' | json_rows '' p
+EOF
+check "json_rows: decodes the escapes JSON puts in a path (quote, backslash, slash, ASCII \\u)" test "$OUT" = '/a "b" c\d/e A\u00e9'
+F=$RUN/safety.yaml
+printf 'a: 1\n' > "$F"
+lib safety <<'EOF'
+hermes_safety "$F" && case $NL$PENDING in *"$NL$SAFETY$NL"*) echo pending ;; *) echo kept ;; esac
+EOF
+check "hermes_safety: a safety copy once taken is not pending, so an interrupt never deletes it" test "$OUT" = "$(printf '  kept a safety copy of %s as %s: Hermes drops its comments when it saves\nkept' "$F" "$(ls "$F".*.bak)")"
+
 lib hooks <<'EOF'
 hook_argv prompt codex
 EOF

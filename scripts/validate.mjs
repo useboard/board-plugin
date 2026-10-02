@@ -279,10 +279,15 @@ for (const name of CODEX_PLUGINS) {
       return spawnSync('sh', ['-c', server.http_headers_helper ?? 'exit 1'], { encoding: 'utf8', env: { HOME: fake, PATH: '/usr/bin:/bin' } })
     }
     const good = helper('{"origin":"http://127.0.0.1:4137","token":"fb_a1.B2~c3+d4/e5=f6-"}\n')
+    const pretty = helper('{\n  "origin": "http://127.0.0.1:4137",\n  "token": "fb_pretty"\n}\n')
     const bad = helper('{"origin":"x","token":"fb_\\"evil"}\n')
+    rmSync(join(fake, '.myboard'), { recursive: true, force: true })
+    const none = spawnSync('sh', ['-c', server.http_headers_helper ?? 'exit 1'], { encoding: 'utf8', env: { HOME: fake, PATH: '/usr/bin:/bin' } })
     rmSync(fake, { recursive: true, force: true })
     if (good.status !== 0 || good.stdout !== '{"Authorization":"Bearer fb_a1.B2~c3+d4/e5=f6-"}') problem(`${rel(dir)}/.mcp.json: http_headers_helper printed ${JSON.stringify(good.stdout)} for a plain token`)
+    else if (pretty.stdout !== '{"Authorization":"Bearer fb_pretty"}') problem(`${rel(dir)}/.mcp.json: http_headers_helper printed ${JSON.stringify(pretty.stdout)} for credentials over several lines`)
     else if (bad.status !== 0 || bad.stdout !== '{}') problem(`${rel(dir)}/.mcp.json: http_headers_helper printed ${JSON.stringify(bad.stdout)} for a token with a quote, must print {}`)
+    else if (none.status !== 0 || none.stdout !== '{}' || none.stderr !== '') problem(`${rel(dir)}/.mcp.json: with no credentials file, http_headers_helper must print {} and nothing on stderr (Codex logs it on every request); it printed ${JSON.stringify(none.stdout)}, stderr ${JSON.stringify(none.stderr)}`)
   }
   if (existsSync(join(dir, 'bin'))) problem(`${rel(dir)}/bin exists`)
   if (problems.length === at) ok(`${rel(dir)}: ${name}, hooks ${Object.keys(CODEX_HOOKS).join(' and ')} on ${SERVER}, server at ${server.url}`)
@@ -305,15 +310,18 @@ if (links.length !== 2) problem(`${rel(linkPath)} must hold the cursor:// and th
 else if (decoded.some(([name, config]) => name !== SERVER || config !== wantServer)) {
   problem(`${rel(linkPath)} does not install ${wantServer} as "${SERVER}"; run node scripts/build.mjs`)
 } else ok(`${rel(linkPath)}: both links install ${wantServer}`)
-for (const [path, must] of [
-  ['cursor/rules/myboard.mdc', /^---\n[\s\S]*\nalwaysApply: true\n[\s\S]*?---\n/],
-  ['antigravity/rules/myboard.md', /^---\ntrigger: always_on\n[\s\S]*?---\n/],
-  ['gemini/GEMINI.md', /^# MyBoard\n/],
+// The frontmatter is what lies between the first two --- lines; the key must be inside it.
+for (const [path, key] of [
+  ['cursor/rules/myboard.mdc', /^alwaysApply: true$/m],
+  ['antigravity/rules/myboard.md', /^trigger: always_on$/m],
 ]) {
   const text = existsSync(join(repo, path)) ? readFileSync(join(repo, path), 'utf8') : ''
-  if (!must.test(text)) problem(`${path} is missing or lacks ${must}`)
-  else ok(`${path} has its frontmatter`)
+  const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1]
+  if (frontmatter === undefined) problem(`${path} is missing or has no frontmatter`)
+  else if (!key.test(frontmatter)) problem(`${path}: its frontmatter lacks ${key}`)
+  else ok(`${path} has ${key} in its frontmatter`)
 }
+if (!/^# MyBoard\n/.test(existsSync(join(repo, 'gemini/GEMINI.md')) ? readFileSync(join(repo, 'gemini/GEMINI.md'), 'utf8') : '')) problem('gemini/GEMINI.md is missing or does not start with "# MyBoard"')
 
 if (problems.length) {
   console.log(`\nvalidate: ${problems.length} problem(s)`)

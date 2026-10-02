@@ -361,12 +361,30 @@ json_backend() {
 	printf '%s\n' "$JSON_BACKEND"
 }
 
-json_engine() { # MODE FILE OUT ...: the JSON editor's answer, one status line last
-	case $JSON_BACKEND in
-		node) node -e "$JSON_NODE" "$@" < /dev/null 2> /dev/null ;;
-		python3) python3 -c "$JSON_PYTHON" "$@" < /dev/null 2> /dev/null ;;
-		osascript) osascript -l JavaScript -e "$JSON_JXA" "$@" < /dev/null 2> /dev/null ;;
-	esac
+# json_engine MODE FILE OUT [TEMPLATE] RECORD [NAME=VALUE...]: the JSON editor's answer, one
+# status line last. MODE is merge (with TEMPLATE) or unmerge. RECORD and the values can hold the
+# token, so they reach the editor in its environment, never its argv, where ps would show them to
+# anyone; a subshell keeps them out of everything else.
+json_engine() {
+	je_mode=$1
+	je_file=$2
+	je_out=$3
+	shift 3
+	je_template=-
+	if [ "$je_mode" = merge ]; then
+		je_template=$1
+		shift
+	fi
+	(
+		export MYBOARD_JSON_RECORD="$1"
+		shift
+		for je_pair; do export "MYBOARD_JSON_VAR_$je_pair"; done
+		case $JSON_BACKEND in
+			node) exec node -e "$JSON_NODE" "$je_mode" "$je_file" "$je_out" "$je_template" < /dev/null 2> /dev/null ;;
+			python3) exec python3 -c "$JSON_PYTHON" "$je_mode" "$je_file" "$je_out" "$je_template" < /dev/null 2> /dev/null ;;
+			osascript) exec osascript -l JavaScript -e "$JSON_JXA" "$je_mode" "$je_file" "$je_out" "$je_template" < /dev/null 2> /dev/null ;;
+		esac
+	)
 }
 
 engine_error() { # ANSWER: the reason in one line
@@ -519,11 +537,12 @@ marker_block() {
 
 # hook_command EVENT CLIENT: the hook as one command line, for configs that take a string. It
 # runs the same through a shell (Cursor, Gemini) and through shlex and a plain exec (Hermes), so a
-# custom MYBOARD_HOME goes in with env, not as a shell assignment. Pass it to merge_json as a
-# NAME=VALUE value, never inside the template's text.
+# custom MYBOARD_HOME goes in with env, not as a shell assignment; /bin/sh then runs the hook, so
+# a path with = in it is not taken for another assignment. Pass it to merge_json as a NAME=VALUE
+# value, never inside the template's text.
 hook_command() {
 	if [ -n "${MYBOARD_HOME:-}" ]; then
-		printf 'env MYBOARD_HOME=%s %s %s %s\n' "$(sh_quote "$MB_HOME")" "$(sh_quote "$HOOK")" "$1" "$2"
+		printf 'env MYBOARD_HOME=%s /bin/sh %s %s %s\n' "$(sh_quote "$MB_HOME")" "$(sh_quote "$HOOK")" "$1" "$2"
 	else
 		printf '%s %s %s\n' "$(sh_quote "$HOOK")" "$1" "$2"
 	fi
@@ -552,11 +571,17 @@ install_skill() { write_file "$1/SKILL.md" 644 "$2" "$(emit_skill_md)"; }
 # json_rows ARRAY FIELD...: one line per object of a JSON array on stdin, with those FIELDs of
 # it, tab-separated. ARRAY is "" for an array at the top level, else the member of the top-level
 # object that holds it. A FIELD names a scalar member, or a nested one as a.b; anything inside a
-# nested array is skipped. String values keep their JSON escapes.
+# nested array is skipped. A string is unescaped where that is safe in a line: \" \\ \/ and a
+# printable ASCII \uXXXX; a control character or other \uXXXX keeps its escape.
 json_rows() {
 	jr_array=$1
 	shift
 	ARRAY=$jr_array FIELDS=$* awk '
+		function hexval(h,   i, c, n) {
+			n = 0; h = tolower(h)
+			for (i = 1; i <= 4; i++) { c = index("0123456789abcdef", substr(h, i, 1)); if (!c) return -1; n = n * 16 + c - 1 }
+			return n
+		}
 		function value(v,   k, p) {
 			if (adepth <= 0 || d <= adepth || type[adepth + 1] != "{") return
 			p = ""
@@ -575,7 +600,12 @@ json_rows() {
 					j = i + 1; v = ""
 					while (j <= n) {
 						ch = substr(s, j, 1)
-						if (ch == "\\") { v = v substr(s, j, 2); j += 2; continue }
+						if (ch == "\\") {
+							e = substr(s, j + 1, 1)
+							if (e == "\"" || e == "\\" || e == "/") { v = v e; j += 2; continue }
+							if (e == "u" && (code = hexval(substr(s, j + 2, 4))) >= 32 && code < 127) { v = v sprintf("%c", code); j += 6; continue }
+							v = v substr(s, j, 2); j += 2; continue
+						}
 						if (ch == "\"") break
 						v = v ch; j++
 					}
@@ -723,12 +753,15 @@ detect_codex() { have codex; }
 # codex_cli ARGS...: codex, run from / with no input, so a project's .codex/ is never read
 codex_cli() { (cd / && codex "$@" < /dev/null); }
 
-# version_lt A B: is the version A (x.y.z) older than B?
+# version_lt A B: is the version A (x.y.z, maybe -pre) older than B? A pre-release comes before
+# its release: 0.149.0-alpha.1 is older than 0.149.0.
 version_lt() {
 	awk -v a="$1" -v b="$2" 'BEGIN {
+		pa = index(a, "-") > 0; pb = index(b, "-") > 0
+		sub(/-.*/, "", a); sub(/-.*/, "", b)
 		split(a, x, "."); split(b, y, ".")
 		for (i = 1; i <= 3; i++) { if (x[i] + 0 < y[i] + 0) exit 0; if (x[i] + 0 > y[i] + 0) exit 1 }
-		exit 1 }'
+		exit !(pa && !pb) }'
 }
 
 # github_repo SOURCE: owner/repo, lower-cased, for a GitHub source in any of its spellings
@@ -864,6 +897,8 @@ hermes_safety() {
 	SAFETY=$1.$RUN_ID.bak
 	pending_add "$SAFETY"
 	if cp -p "$1" "$SAFETY"; then
+		# Once taken it is the person's: an interrupt from here on must not delete it.
+		pending_done "$SAFETY"
 		say "  kept a safety copy of $1 as $SAFETY: Hermes drops its comments when it saves"
 		return 0
 	fi
@@ -873,8 +908,19 @@ hermes_safety() {
 	return 1
 }
 
-# hermes_hook_rows: the commands in hooks.pre_llm_call, JSON-escaped, one per line
+# hermes_hook_rows: the commands in hooks.pre_llm_call, one per line
 hermes_hook_rows() { hermes_get hooks.pre_llm_call | json_rows '' command; }
+
+# hermes_dry_run: what install_hermes would do, without running hermes, whose first run would
+# set up its home: the paths are where HERMES_HOME (or ~/.hermes) puts them
+hermes_dry_run() {
+	hd_home=${HERMES_HOME:-$HOME/.hermes}
+	marker_block "$hd_home/.env" '# >>> myboard >>>' '# <<< myboard <<<' "$HERMES_KEY=$BOARD_TOKEN" hermes || return 1
+	say "  would: hermes config set mcp_servers.myboard (url $BOARD_ORIGIN/api/mcp), unless Hermes has one"
+	say "  would: hermes config set hooks.pre_llm_call ($(hook_command prompt hermes)), unless Hermes has some"
+	install_skill "$hd_home/skills/myboard" hermes || return 1
+	row hermes yes "mcp myboard + hook" "would connect"
+}
 
 install_hermes() {
 	hm_action="mcp myboard + hook"
@@ -882,6 +928,10 @@ install_hermes() {
 		row hermes yes "$hm_action" "needs a token"
 		next_step "Hermes reaches the board with its token: run this again with --token-file PATH."
 		return 1
+	fi
+	if [ "$DRY_RUN" = 1 ]; then
+		hermes_dry_run
+		return
 	fi
 	hm_config=$(hermes_cli config path 2> /dev/null)
 	hm_env=$(hermes_cli config env-path 2> /dev/null)
@@ -898,16 +948,19 @@ install_hermes() {
 		return 1
 	}
 	hm_server="{\"url\": $hm_qurl, \"headers\": {\"Authorization\": \"Bearer \${$HERMES_KEY}\", \"x-myboard-folder\": \"\${workspaceFolder}\"}}"
+	# A server of the person's may have no url at all (a stdio bridge), so the entry is asked for.
+	hm_entry=$(hermes_get mcp_servers.myboard)
 	hm_has=$(hermes_get mcp_servers.myboard.url)
 	hm_mine=$(record_get hermes-mcp "$hm_config" 5)
-	if [ -n "$hm_has" ] && [ "$hm_has" != "$hm_qurl" ] && { [ -z "$hm_mine" ] || [ "$hm_mine" = - ]; }; then
+	if [ -n "$hm_entry" ] && [ "$hm_has" != "$hm_qurl" ] && { [ -z "$hm_mine" ] || [ "$hm_mine" = - ]; }; then
 		row hermes yes "$hm_action" "stopped: another myboard MCP server"
-		next_step "Hermes already has an MCP server named myboard ($hm_has), not MyBoard's. Keep it, or remove it (hermes mcp remove myboard) and run this again."
+		next_step "Hermes already has an MCP server named myboard${hm_has:+ ($hm_has)}, not MyBoard's. Keep it, or remove it (hermes mcp remove myboard) and run this again."
 		return 1
 	fi
 	hm_status=0
 	hm_result=connected
 	marker_block "$hm_env" '# >>> myboard >>>' '# <<< myboard <<<' "$HERMES_KEY=$BOARD_TOKEN" hermes || return 1
+	make_private "$hm_env"
 	if [ "$hm_has" = "$hm_qurl" ]; then
 		say "  Hermes already has MyBoard's MCP server"
 		hm_result="already connected"
@@ -921,9 +974,7 @@ install_hermes() {
 	fi
 	hm_list=$(hermes_get hooks.pre_llm_call)
 	hm_rows=$(printf '%s' "$hm_list" | json_rows '' command)
-	hm_want=${hm_qcmd#\"}
-	hm_want=${hm_want%\"}
-	if printf '%s\n' "$hm_rows" | grep -q -x -F -- "$hm_want"; then
+	if printf '%s\n' "$hm_rows" | grep -q -x -F -- "$hm_cmd"; then
 		say "  Hermes already runs MyBoard's hook"
 	elif case $hm_list in '' | '[]' | null) true ;; *) false ;; esac; then
 		hermes_safety "$hm_config" || return 1
@@ -969,13 +1020,10 @@ undo_hermes_mcp() { # CONFIG SAFETY URL
 
 undo_hermes_hook() { # CONFIG SAFETY COMMAND
 	need_hermes "the hook in $1" && hermes_same_config "$1" || return 1
-	uk_want=$(json_quote "$3") || return 1
-	uk_want=${uk_want#\"}
-	uk_want=${uk_want%\"}
 	uk_rows=$(hermes_hook_rows)
-	if ! printf '%s\n' "$uk_rows" | grep -q -x -F -- "$uk_want"; then
+	if ! printf '%s\n' "$uk_rows" | grep -q -x -F -- "$3"; then
 		say "  MyBoard's hook was already gone from $1"
-	elif [ "$uk_rows" = "$uk_want" ]; then
+	elif [ "$uk_rows" = "$3" ]; then
 		act "hermes config unset hooks.pre_llm_call" hermes_quiet config unset hooks.pre_llm_call || return 1
 	else
 		warn "MyBoard's hook stays in $1: hooks.pre_llm_call now holds other hooks too, and MyBoard never rewrites them; take out the one running $3 by hand"
@@ -987,6 +1035,25 @@ undo_hermes_hook() { # CONFIG SAFETY COMMAND
 # ----------------------------------------------------------- Cursor, Gemini CLI and Antigravity
 # Their hooks run a command, so they reach the board through hook.sh and the token; their MCP
 # configs carry the same token, as a header (none of them can run a helper for it).
+
+# make_private FILE: FILE now holds the token, so take away what group and others could read
+make_private() {
+	mp_file=$(resolve_path "$1") || return 0
+	[ -f "$mp_file" ] || return 0
+	case $(ls -ld "$mp_file" | cut -c5-10) in ------) return 0 ;; esac
+	act "make $1 private (mode 600): it holds the board token" chmod go-rwx "$mp_file"
+}
+
+# json_lacks FILE TEMPLATE PATH: does the JSON in FILE lack the object at PATH, a JSON array of
+# keys? The JSON editor is asked to merge TEMPLATE, an empty object at PATH, and says whether it
+# would have to make one. A FILE it cannot read counts as lacking: merge_json then says why.
+json_lacks() {
+	[ -e "$1" ] && json_backend > /dev/null || return 0
+	case $(json_engine merge "$1" - "$2" -) in
+		"changed "*"{\"op\":\"mkobj\",\"path\":$3}"* | "error "*) return 0 ;;
+	esac
+	return 1
+}
 
 # need_board_token APP ACTION NAME: refuse, saying how to fix it, when there is no token
 need_board_token() {
@@ -1019,9 +1086,21 @@ install_cursor() {
 	cu_action="mcp.json + hooks.json"
 	need_board_token cursor "$cu_action" Cursor || return 1
 	cu_dir=$HOME/.cursor
+	cu_mcp=$(resolve_path "$cu_dir/mcp.json") || cu_mcp=$cu_dir/mcp.json
+	# A myboard server MyBoard did not make (its own record says it made the object) is theirs.
+	if ! json_lacks "$cu_mcp" '{"mcpServers":{"myboard":{}}}' '["mcpServers","myboard"]'; then
+		case $(record_get json "$cu_mcp" 5) in
+			*'{"op":"mkobj","path":["mcpServers","myboard"]}'*) ;;
+			*)
+				row cursor yes "$cu_action" "stopped: another myboard MCP server"
+				next_step "Cursor already has an MCP server named myboard in $cu_dir/mcp.json, not MyBoard's. Keep it, or remove it and run this again."
+				return 1
+				;;
+		esac
+	fi
 	cu_status=0
 	merge_json "$cu_dir/mcp.json" '{"mcpServers":{"myboard":{"url":"{{URL}}","headers":{"Authorization":"Bearer {{TOKEN}}","x-myboard-folder":"${workspaceFolder}"}}}}' \
-		cursor URL="$BOARD_ORIGIN/api/mcp" TOKEN="$BOARD_TOKEN" || cu_status=1
+		cursor URL="$BOARD_ORIGIN/api/mcp" TOKEN="$BOARD_TOKEN" && make_private "$cu_dir/mcp.json" || cu_status=1
 	# hooks.json needs "version": 1, which a file of the person's already has: theirs is kept.
 	# An empty file is no config yet, and gets it.
 	cu_hooks='"hooks":{"sessionStart":[{"$match":"command~{{HOOK}}","command":"{{START}}"}],"beforeSubmitPrompt":[{"$match":"command~{{HOOK}}","command":"{{PROMPT}}"}],"stop":[{"$match":"command~{{HOOK}}","command":"{{STOP}}"}]}'

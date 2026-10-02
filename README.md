@@ -82,7 +82,8 @@ server, with the token and `x-myboard-folder: ${workspaceFolder}`) and `~/.curso
 (`sessionStart`, `beforeSubmitPrompt` and `stop` run `hook.sh`). It also adds the skill to
 `~/.cursor/skills/myboard` and a rule, `~/.cursor/rules/myboard.mdc`. Cursor's prompt hook cannot
 hand the agent the project, so the rule tells it to call `board_open`. Turn the server on when
-Cursor asks.
+Cursor asks. `mcp.json` then holds the token, so it is made private (mode 600). A `myboard` server
+of your own there is never replaced: the installer stops and says so.
 
 Cursor's "Include Third-Party Plugins, Skills, and Other Configs" setting, on by default, can load
 the Claude Code plugin as well. The board drops a prompt captured twice within 10 s, or turn the

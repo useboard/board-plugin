@@ -3,10 +3,13 @@
    editor in Python. build.mjs embeds them in install.sh, so they hold no single quote.
 
    engine(args, io) returns the lines install.sh reads:
-     merge   FILE OUT TEMPLATE RECORD [NAME=VALUE...]   "changed RECORD" or "same RECORD"
-     unmerge FILE OUT RECORD                            "kept WHERE" lines, then "changed" or "same"
+     merge   FILE OUT TEMPLATE   "changed RECORD" or "same RECORD"
+     unmerge FILE OUT            "kept WHERE" lines, then "changed" or "same"
    or "error REASON". OUT ("-" for none) is written only on "changed"; install.sh renames it
-   over FILE. RECORD is {"ops": [...]}, what MyBoard wrote, so unmerge can take exactly that back:
+   over FILE. The record so far and the NAME=VALUE pairs come from io.input(), which reads them
+   from the environment (MYBOARD_JSON_RECORD, "-" for none, and MYBOARD_JSON_VAR_<NAME>), never
+   from argv, where ps would show anyone the token they can hold.
+   RECORD is {"ops": [...]}, what MyBoard wrote, so unmerge can take exactly that back:
      mkobj / mkarr PATH         an object or array MyBoard created (removed once empty)
      add PATH VALUE             a value MyBoard added
      set PATH BEFORE VALUE      a value MyBoard replaced (BEFORE goes back)
@@ -243,20 +246,14 @@ function engine(args, io) {
   try {
     var mode = args[0], file = args[1], out = args[2], loaded = load(io, file), root = loaded.root;
     if (!isObject(root)) throw new Refusal("its top level is " + kindOf(root) + ", not an object");
-    var start = canon(root), record, lines = [];
+    var start = canon(root), record, lines = [], input = io.input();
     if (mode === "merge") {
-      var vars = {};
-      args.slice(5).forEach(function (a) {
-        var eq = a.indexOf("=");
-        if (eq < 1) throw new Refusal("bad NAME=VALUE argument");
-        vars[a.slice(0, eq)] = a.slice(eq + 1);
-      });
-      var template = substitute(JSON.parse(args[3]), vars);
+      var template = substitute(JSON.parse(args[3]), input.vars);
       if (!isObject(template)) throw new Refusal("the template is not an object");
-      record = args[4] === "-" ? { ops: [] } : JSON.parse(args[4]);
+      record = input.record === "-" ? { ops: [] } : JSON.parse(input.record);
       merge(root, template, [], record.ops);
     } else if (mode === "unmerge") {
-      record = JSON.parse(args[3]);
+      record = JSON.parse(input.record);
       var kept = [];
       unmerge(root, record.ops, kept);
       kept.forEach(function (k) { lines.push("kept " + k); });

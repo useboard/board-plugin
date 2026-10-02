@@ -1,5 +1,6 @@
 # The JSON editor of install.sh in Python: the same protocol, record and rules as core.js, for
-# machines without node. build.mjs embeds this in install.sh, so it holds no single quote.
+# machines without node. build.mjs embeds this in install.sh, so it holds no single quote. As in
+# core.js, the record and the NAME=VALUE pairs come from the environment, never from argv.
 # Python keeps key order and big integers, so it refuses only numbers it would write differently
 # (1e5, 1.10, -0), duplicate keys, NaN or Infinity, and text it cannot write back as UTF-8.
 import json, os, re, sys
@@ -206,19 +207,17 @@ def engine(args):
         raise Refusal("its top level is %s, not an object" % kind(root))
     start = canon(root)
     lines = []
+    record_text = os.environ.get("MYBOARD_JSON_RECORD") or "-"
     if mode == "merge":
-        names = {}
-        for a in args[5:]:
-            if "=" not in a or a.index("=") < 1:
-                raise Refusal("bad NAME=VALUE argument")
-            names[a[:a.index("=")]] = a[a.index("=") + 1:]
+        prefix = "MYBOARD_JSON_VAR_"
+        names = dict((k[len(prefix):], v) for k, v in os.environ.items() if k.startswith(prefix))
         template = substitute(json.loads(args[3]), names)
         if not isinstance(template, dict):
             raise Refusal("the template is not an object")
-        record = {"ops": []} if args[4] == "-" else json.loads(args[4])
+        record = {"ops": []} if record_text == "-" else json.loads(record_text)
         merge(root, template, [], record["ops"])
     elif mode == "unmerge":
-        record = json.loads(args[3])
+        record = json.loads(record_text)
         kept = []
         unmerge(root, record["ops"], kept)
         lines += ["kept " + k for k in kept]
