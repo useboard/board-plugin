@@ -8,10 +8,11 @@
 #
 # It reads the app's hook payload from stdin, byte for byte, POSTs it to
 # <origin>/api/agents/hook?event=<event>&client=<client>, and prints the board's answer when
-# the board answered 2xx with a JSON object, else {}. A payload is at most 256 KB, or 8 MB from
-# Hermes, which sends the whole conversation every turn (the board reads only its last user
-# turn). It always exits 0, even when stopped by TERM or HUP: a broken board must never break
-# the app. A problem is reported in one line on stderr, never with the token.
+# the board answered 2xx with a JSON object, else {}. A payload is at most 256 KB, and the board
+# has 5 s to answer (2 s to connect). Hermes gets 8 MB and 9 s: it sends the whole conversation
+# every turn (the board reads only its last user turn), and allows its hook 10 s. It always
+# exits 0, even when stopped by TERM or HUP: a broken board must never break the app. A problem
+# is reported in one line on stderr, never with the token.
 #
 # The origin and token come from ${MYBOARD_HOME:-~/.myboard}/credentials, which install.sh
 # writes: {"origin":"https://…","token":"fb_…"}. MYBOARD_ORIGIN overrides the origin only.
@@ -33,10 +34,11 @@ reply_empty() {
 trap '' PIPE
 trap 'reply_empty' HUP TERM
 
-# The cap is per client: Hermes's pre_llm_call payload carries the whole conversation.
+# The caps are per client: Hermes's pre_llm_call payload carries the whole conversation, and
+# Hermes waits 10 s for its hook.
 case ${2:-} in
-  hermes) MAX_BYTES=8388608 MAX_LABEL='8 MB' ;;
-  *) MAX_BYTES=262144 MAX_LABEL='256 KB' ;;
+  hermes) MAX_BYTES=8388608 MAX_LABEL='8 MB' MAX_TIME=9 ;;
+  *) MAX_BYTES=262144 MAX_LABEL='256 KB' MAX_TIME=5 ;;
 esac
 
 # Read the whole payload first, so the app never writes into a closed pipe. The x keeps any
@@ -88,7 +90,7 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/myboard-hook.XXXXXX" 2> /dev/null) || reply_emp
 trap 'rm -rf "$tmp"' EXIT
 printf 'header = "authorization: Bearer %s"\n' "$token" > "$tmp/auth"
 
-status=$(printf '%s' "$payload" | curl -q -sS --connect-timeout 2 --max-time 5 -K "$tmp/auth" -X POST \
+status=$(printf '%s' "$payload" | curl -q -sS --connect-timeout 2 --max-time "$MAX_TIME" -K "$tmp/auth" -X POST \
   -H 'content-type: application/json' --data-binary @- -o "$tmp/body" -w '%{http_code}' \
   "$origin/api/agents/hook?event=$1&client=$2" 2> "$tmp/error")
 sent=$?

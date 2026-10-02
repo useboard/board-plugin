@@ -48,7 +48,8 @@ jtrue() { node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[
 # ------------------------------------------------------------------------------- stub board
 cat > "$RUN/board.js" <<'EOF'
 // The stub board: /json/ answers a JSON object (after leading blanks), /text/ HTML, /err/
-// HTTP 500 with a JSON body, /empty/ 204, /slow/ nothing for 8 s. Logs one line per request
+// HTTP 500 with a JSON body, /empty/ 204, /slow/ nothing for 8 s, /slow6/ a JSON object after
+// 6 s. Logs one line per request
 // and keeps the last request body in lastbody.
 const http = require('http')
 const fs = require('fs')
@@ -75,6 +76,11 @@ http.createServer((req, res) => {
     } else if (route === 'empty') {
       res.writeHead(204)
       res.end()
+    } else if (route === 'slow6') {
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"late":"6s"}')
+      }, 6000)
     } else if (route === 'slow') {
       setTimeout(() => res.end('{"late":true}'), 8000)
     } else {
@@ -175,6 +181,25 @@ took=$(($(date +%s) - start))
 check "a board that does not answer prints {} after the 5 s limit (took ${took}s)" \
   sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ] && [ "$3" -le 7 ]' sh "$OUT" "$CODE" "$took"
 
+# Hermes gives the board 9 s (it allows its hook 10 s); every other app 5 s. All four run side by
+# side against a board that answers after 6 s.
+slow_pids=
+for hsh in /bin/sh /bin/dash; do
+  [ -x "$hsh" ] || continue
+  for client in hermes cursor; do
+    env -i PATH="$HOOKPATH" HOME="$HH" MYBOARD_ORIGIN="http://127.0.0.1:$PORT/slow6" "$hsh" "$HOOK" prompt "$client" \
+      < "$RUN/payload.json" > "$RUN/slow6-${hsh##*/}-$client.out" 2> /dev/null &
+    slow_pids="$slow_pids $!"
+  done
+done
+for pid in $slow_pids; do wait "$pid"; done
+for hsh in /bin/sh /bin/dash; do
+  [ -x "$hsh" ] || continue
+  check "[$hsh] a board that answers after 6 s: hermes, with 9 s, gets the answer" \
+    test "$(cat "$RUN/slow6-${hsh##*/}-hermes.out")" = '{"late":"6s"}'
+  check "[$hsh] ... cursor, with 5 s, gets {}" test "$(cat "$RUN/slow6-${hsh##*/}-cursor.out")" = '{}'
+done
+
 env -i PATH="$HOOKPATH" HOME="$HH" MYBOARD_ORIGIN="http://127.0.0.1:$PORT/slow" sh "$HOOK" prompt cursor < "$RUN/payload.json" > "$RUN/term.out" 2>/dev/null &
 term_pid=$!
 sleep 1
@@ -243,6 +268,12 @@ check "curl gets -q first, so a ~/.curlrc cannot change the request" test "$(hea
 check "curl gets --connect-timeout 2" sh -c 'grep -A1 -x -F -- --connect-timeout "$1" | tail -n 1 | grep -q -x 2' sh "$RUN/fakecurl/argv"
 check "the token is not in curl's argv" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$RUN/fakecurl/argv"
 check "... it is in the config file curl reads" grep -q "Bearer $TOKEN" "$RUN/fakecurl/config"
+# argv_after FILE FLAG: the argument that follows FLAG in the argv FILE
+argv_after() { grep -A1 -x -F -- "$2" "$1" | tail -n 1; }
+check "curl gets --max-time 5 for cursor" test "$(argv_after "$RUN/fakecurl/argv" --max-time)" = 5
+env -i PATH="$RUN/fakecurl:$HOOKPATH" HOME="$HH" CURL_LOG="$RUN/fakecurl" sh "$HOOK" prompt hermes < "$RUN/payload.json" > "$RUN/h.out" 2>&1
+check "curl gets --max-time 9 for hermes, and still --connect-timeout 2" \
+  sh -c '[ "$1" = 9 ] && [ "$2" = 2 ]' sh "$(argv_after "$RUN/fakecurl/argv" --max-time)" "$(argv_after "$RUN/fakecurl/argv" --connect-timeout)"
 
 check "the token never appeared on stdout or stderr" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$SEEN"
 

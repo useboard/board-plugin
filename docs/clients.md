@@ -23,7 +23,8 @@ is marked:
 `<origin>/api/agents/hook?event=<event>&client=<client>` with the bearer token, and prints the
 board's answer, or `{}` when anything fails. So for every command-hook app below, **the board's
 answer is exactly what the app reads**, in that app's own shape. It sends a payload of up to
-256 KB, or up to 8 MB when `client=hermes`; a larger one is not sent, and the app gets `{}`.
+256 KB, or up to 8 MB when `client=hermes`; a larger one is not sent, and the app gets `{}`. It
+gives the board 2 s to connect and 5 s in all to answer, or 9 s for Hermes.
 
 ### What the board must get right (for A7 and A8)
 
@@ -387,12 +388,11 @@ Both use camelCase JSON.
    - The installer could have pre-approved exactly MyBoard's hooks: Codex `trusted_hash` from
      `hooks/list`, Hermes `shell-hooks-allowlist.json`. It does not, because those prompts exist
      to stop a program from enabling its own hooks.
-
-## Open questions
-
-1. **An 8 MB Hermes payload may not upload in time.**
-   - `hook.sh` gives curl 5 s in all (`--max-time 5`), and Hermes's hook gets 10 s.
-   - Measured on this Mac, an 8.38 MB payload took 2.1 s under `sh` and 1.0 s under `dash` to a
-     local board.
-   - Over a slow uplink, a payload near the cap can miss the 5 s and is not captured (the app
-     gets `{}`). Typical sessions are far smaller.
+4. **The board's time to answer is per client too.** `hook.sh` runs curl with
+   `--max-time 9` for `client=hermes`, because Hermes allows its hook 10 s and its payload can
+   be 8 MB, and `--max-time 5` for every other app. Every app keeps `--connect-timeout 2`.
+   - Tested: a board that answers after 6 s reaches Hermes, while Cursor gets `{}` at 5 s.
+   - Measured on this Mac: reading and posting an 8.38 MB payload to a local board took 2.1 s
+     under `sh` and 1.0 s under `dash`.
+   - So only a payload near 8 MB to a board that also takes nearly 9 s can pass Hermes's 10 s.
+     Hermes then stops the hook and carries on without its context, as with any hook failure.

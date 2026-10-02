@@ -162,9 +162,10 @@ rewritten, markers that are not one pair) is refused and left as it is.
 
 `hook.sh <event> <client>` is how apps whose hooks run a command reach the board. It reads the
 hook's JSON on stdin, posts it to `<origin>/api/agents/hook`, prints the board's answer (or `{}`),
-and always exits 0, so a board that is down never breaks the app. It sends at most 256 KB, or
-8 MB from Hermes, whose payload carries the whole conversation (the board reads only its last
-user turn).
+and always exits 0, so a board that is down never breaks the app. It sends at most 256 KB and
+waits 5 s for the answer. From Hermes it sends up to 8 MB and waits 9 s: Hermes's payload
+carries the whole conversation (the board reads only its last user turn), and Hermes allows its
+hook 10 s.
 
 ## What is in it
 
