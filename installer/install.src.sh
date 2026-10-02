@@ -12,7 +12,8 @@
 #   --origin URL       the board, scheme://host[:port]. Default: the board this file came from.
 #   --local            the board in the MyBoard Mac app (http://127.0.0.1:4137), and the
 #                      myboard-local plugin for Claude Code and Codex
-#   --marketplace SRC  where Claude Code and Codex find the plugins. Default: Founds-ai/myboard-plugin
+#   --marketplace SRC  where Claude Code and Codex find the plugins. Default: Founds-ai/myboard-plugin,
+#                      or, for a board those plugins do not name, the one that board serves
 #   --only APPS        comma-separated, from: claude-code,codex,cursor,hermes,gemini,antigravity
 #   --dry-run          print every action, change nothing
 #   --uninstall        take back what this installer added (see below)
@@ -31,6 +32,10 @@
 set -uf
 
 MYBOARD_DEFAULT_ORIGIN='@@ORIGIN@@'
+# The board the plugins in the default marketplace name: the stamp this file was built with. A
+# board that serves this file rewrites the line above to itself and leaves this one alone, so the
+# two differ exactly when the board is not the one the plugins name (plugin_routes).
+PLUGIN_ORIGIN='@@PLUGIN_ORIGIN@@'
 LOCAL_ORIGIN='http://127.0.0.1:4137'
 MARKETPLACE_NAME=myboard
 APPS='claude-code codex cursor hermes gemini antigravity'
@@ -121,6 +126,10 @@ TOKEN=
 TOKEN_FILE=
 LOCAL=0
 MARKETPLACE=Founds-ai/myboard-plugin
+MARKETPLACE_GIVEN=0
+CC_MARKETPLACE=
+CX_MARKETPLACE=
+CX_ROUTE=plugin
 ONLY=
 DRY_RUN=0
 UNINSTALL=0
@@ -212,6 +221,7 @@ checksum() { cksum < "$1" | awk '{ print $1 ":" $2 }'; }
 #   dir      PATH                         a directory it created (removed once empty)
 #   claude-marketplace NAME, claude-plugin ID, claude-enabled ID   what it did in Claude Code
 #   codex-marketplace NAME, codex-plugin ID                         what it did in Codex
+#   codex-mcp CONFIG SAFETY URL      the myboard server it added to Codex's config.toml
 #   hermes-mcp CONFIG SAFETY URL, hermes-hook CONFIG SAFETY COMMAND  what it set in Hermes's
 #                                    config.yaml with `hermes config set`
 
@@ -686,22 +696,23 @@ install_claude_code() {
 		cc_other=myboard
 	fi
 	cc_id=$cc_plugin@$MARKETPLACE_NAME
+	cc_source=${CC_MARKETPLACE:-$MARKETPLACE}
 	cc_market=$(claude_cli plugin marketplace list --json 2> /dev/null | json_rows '' name source repo path url |
 		N=$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["N"] { print; exit }')
 	if [ -z "$cc_market" ]; then
-		if act "claude plugin marketplace add $MARKETPLACE --scope user" claude_cli plugin marketplace add "$MARKETPLACE" --scope user; then
+		if act "claude plugin marketplace add $cc_source --scope user" claude_cli plugin marketplace add "$cc_source" --scope user; then
 			record claude-code claude-marketplace "$MARKETPLACE_NAME"
 		else
 			row claude-code yes "plugin $cc_id" "failed to add the marketplace"
 			return 1
 		fi
-	elif same_marketplace "$MARKETPLACE" "$cc_market"; then
+	elif same_marketplace "$cc_source" "$cc_market"; then
 		act "claude plugin marketplace update $MARKETPLACE_NAME" claude_cli plugin marketplace update "$MARKETPLACE_NAME" ||
 			warn "could not update the $MARKETPLACE_NAME marketplace; installing from what it has"
 	else
 		cc_from=$(printf '%s' "$cc_market" | awk -F "$TAB" '{ print ($3 != "" ? $3 : ($4 != "" ? $4 : $5)) }')
 		row claude-code yes "plugin $cc_id" "stopped: another myboard marketplace"
-		next_step "Claude Code already has a marketplace named $MARKETPLACE_NAME, from ${cc_from:-elsewhere}, not $MARKETPLACE. Use --marketplace ${cc_from:-<its source>}, or remove it: claude plugin marketplace remove $MARKETPLACE_NAME --scope user"
+		next_step "Claude Code already has a marketplace named $MARKETPLACE_NAME, from ${cc_from:-elsewhere}, not $cc_source. Use --marketplace ${cc_from:-<its source>}, or remove it: claude plugin marketplace remove $MARKETPLACE_NAME --scope user"
 		return 1
 	fi
 	cc_plugins=$(claude_cli plugin list --json 2> /dev/null | json_rows '' id scope enabled)
@@ -810,17 +821,22 @@ install_codex() {
 		next_step "Codex ${cx_version:-(unknown version)} cannot run MyBoard's plugin, which needs $CODEX_MIN or later: update it (brew upgrade codex if Homebrew installed it, else npm i -g @openai/codex), then run this again."
 		return 1
 	fi
+	if [ "$CX_ROUTE" = config ]; then
+		install_codex_config
+		return
+	fi
+	cx_source=${CX_MARKETPLACE:-$MARKETPLACE}
 	cx_market=$(codex_cli plugin marketplace list --json 2> /dev/null |
 		json_rows marketplaces name marketplaceSource.sourceType marketplaceSource.source |
 		N=$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["N"] { print; exit }')
 	if [ -z "$cx_market" ]; then
-		if act "codex plugin marketplace add $MARKETPLACE" codex_cli plugin marketplace add "$MARKETPLACE"; then
+		if act "codex plugin marketplace add $cx_source" codex_cli plugin marketplace add "$cx_source"; then
 			record codex codex-marketplace "$MARKETPLACE_NAME"
 		else
 			row codex yes "plugin $cx_id" "failed to add the marketplace"
 			return 1
 		fi
-	elif codex_same_marketplace "$MARKETPLACE" "$cx_market"; then
+	elif codex_same_marketplace "$cx_source" "$cx_market"; then
 		# A local marketplace is read where it is; only a Git one has a snapshot to refresh.
 		if [ "$(printf '%s' "$cx_market" | cut -f 2)" = git ]; then
 			act "codex plugin marketplace upgrade $MARKETPLACE_NAME" codex_cli plugin marketplace upgrade "$MARKETPLACE_NAME" ||
@@ -829,7 +845,7 @@ install_codex() {
 	else
 		cx_from=$(printf '%s' "$cx_market" | cut -f 3)
 		row codex yes "plugin $cx_id" "stopped: another myboard marketplace"
-		next_step "Codex already has a marketplace named $MARKETPLACE_NAME, from ${cx_from:-elsewhere}, not $MARKETPLACE. Use --marketplace ${cx_from:-<its source>}, or remove it: codex plugin marketplace remove $MARKETPLACE_NAME"
+		next_step "Codex already has a marketplace named $MARKETPLACE_NAME, from ${cx_from:-elsewhere}, not $cx_source. Use --marketplace ${cx_from:-<its source>}, or remove it: codex plugin marketplace remove $MARKETPLACE_NAME"
 		return 1
 	fi
 	cx_plugins=$(codex_cli plugin list --json 2> /dev/null | json_rows installed pluginId enabled)
@@ -862,8 +878,134 @@ install_codex() {
 	else
 		next_step "Codex: sign in to the board once: codex mcp login myboard"
 	fi
-	next_step "Approve MyBoard's hooks once in Codex: start codex and choose \"Trust all and continue\" when it says \"Hooks need review\" (or trust them in /hooks). Codex runs no hook until you do, codex exec never asks, and MyBoard does not approve them for you."
+	codex_approval_step
 	row codex yes "plugin $cx_id" "$cx_result"
+}
+
+codex_approval_step() {
+	next_step "Approve MyBoard's hooks once in Codex: start codex and choose \"Trust all and continue\" when it says \"Hooks need review\" (or trust them in /hooks). Codex runs no hook until you do, codex exec never asks, and MyBoard does not approve them for you."
+}
+
+# codex_mcp_url: the url of the MCP server Codex calls myboard, or nothing when it has none
+codex_mcp_url() {
+	cm_json=$(codex_cli mcp get myboard --json 2> /dev/null) || return 0
+	printf '[%s]' "$cm_json" | json_rows '' transport.url
+}
+
+codex_quiet() { codex_cli "$@" > /dev/null; }
+
+# codex_add_server CONFIG URL: append [mcp_servers.myboard] at URL to CONFIG, and keep it only if
+# Codex then reads it back, so a config.toml Codex could no longer load is put back byte for byte
+codex_add_server() {
+	ca_file=$1
+	if [ "$DRY_RUN" = 1 ]; then
+		say "  would: add [mcp_servers.myboard] (url $2) to $ca_file"
+		return 0
+	fi
+	ca_new=0
+	[ -e "$ca_file" ] || ca_new=1
+	[ "$ca_new" = 0 ] || ensure_dir "$(dirname "$ca_file")" codex || return 1
+	ca_tmp=$ca_file.myboard-tmp.$$
+	ca_orig=$ca_file.myboard-orig.$$
+	pending_add "$ca_tmp"
+	pending_add "$ca_orig"
+	if ! if [ "$ca_new" = 1 ]; then
+		(umask 077 && printf '[mcp_servers.myboard]\nurl = "%s"\n' "$2" > "$ca_tmp")
+	else
+		cp -p "$ca_file" "$ca_orig" && cp -p "$ca_file" "$ca_tmp" && {
+			[ ! -s "$ca_file" ] || { [ -z "$(tail -c 1 "$ca_file")" ] || printf '\n'; printf '\n'; }
+			printf '[mcp_servers.myboard]\nurl = "%s"\n' "$2"
+		} >> "$ca_tmp"
+	fi; then
+		rm -f "$ca_tmp" "$ca_orig"
+		pending_done "$ca_tmp"
+		pending_done "$ca_orig"
+		warn "could not write $ca_file"
+		return 1
+	fi
+	ca_before=$(safety_of "$ca_file")
+	commit_file "$ca_tmp" "$ca_file" first || {
+		rm -f "$ca_orig"
+		pending_done "$ca_orig"
+		warn "could not write $ca_file"
+		return 1
+	}
+	if [ "$(codex_mcp_url)" != "$2" ]; then
+		if [ "$ca_new" = 1 ]; then rm -f "$ca_file"; else mv -f "$ca_orig" "$ca_file"; fi
+		pending_done "$ca_orig"
+		# The file is as it was, so a safety copy taken of it just now is not needed.
+		[ "$SAFETY" = "$ca_before" ] || [ "$SAFETY" = - ] || rm -f "$SAFETY"
+		warn "Codex could not read $ca_file with MyBoard's [mcp_servers.myboard] added, so it is back as it was"
+		return 1
+	fi
+	rm -f "$ca_orig"
+	pending_done "$ca_orig"
+	[ "$ca_new" = 0 ] || record codex newfile "$ca_file" || return 1
+	say "  added [mcp_servers.myboard] to $ca_file"
+}
+
+# Codex without its plugin, for a board the plugin does not name (plugin_routes): the myboard
+# server in config.toml, the plugin's two hooks in hooks.json, and the skill in ~/.agents/skills,
+# where Codex reads a person's skills. `codex mcp add --url` would write the same table, but on a
+# board that offers OAuth it then opens a browser and waits up to 300 s for a sign-in
+# (cli/src/mcp_cmd.rs), which would stall an install an agent runs. So the table is written
+# here, checked with `codex mcp get` before and after, and taken back with `codex mcp remove`.
+install_codex_config() {
+	cg_action="mcp myboard, no plugin"
+	cg_home=${CODEX_HOME:-$HOME/.codex}
+	cg_config=$(resolve_path "$cg_home/config.toml") || return 1
+	cg_url=$BOARD_ORIGIN/api/mcp
+	# MyBoard's plugin, for the board it names, would answer as myboard too, and capture twice.
+	if codex_cli plugin list --json 2> /dev/null | json_rows installed pluginId enabled |
+		awk -F "$TAB" '($1 == "myboard@myboard" || $1 == "myboard-local@myboard") && $2 != "false" { found = 1 } END { exit !found }'; then
+		row codex yes "$cg_action" "stopped: MyBoard's plugin is installed"
+		next_step "Codex has MyBoard's plugin, which names $PLUGIN_ORIGIN or the Mac app, not $BOARD_ORIGIN: remove it (codex plugin remove myboard@myboard, or myboard-local@myboard) and run this again."
+		return 1
+	fi
+	cg_has=$(codex_mcp_url)
+	cg_mine=$(record_get codex-mcp "$cg_config" 5)
+	cg_result=connected
+	if [ "$cg_has" = "$cg_url" ]; then
+		say "  Codex already has the board's MCP server"
+		cg_result="already connected"
+	elif [ -n "$cg_has" ] && [ "$cg_has" != "$cg_mine" ]; then
+		row codex yes "$cg_action" "stopped: another myboard MCP server"
+		next_step "Codex already has an MCP server named myboard ($cg_has), not MyBoard's. Keep it, or remove it (codex mcp remove myboard) and run this again."
+		return 1
+	else
+		# What is there now is one MyBoard added for another board: it makes way.
+		[ -z "$cg_has" ] || act "codex mcp remove myboard (it named $cg_has)" codex_quiet mcp remove myboard || return 1
+		codex_add_server "$cg_config" "$cg_url" || {
+			row codex yes "$cg_action" "failed to add the MCP server"
+			return 1
+		}
+		record codex codex-mcp "$cg_config" "$SAFETY" "$cg_url"
+	fi
+	merge_json "$cg_home/hooks.json" '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"mcp_tool","server":"myboard","tool":"board_capture","input":{"prompt":"${prompt}","session_id":"${session_id}","cwd":"${cwd}","client":"codex"},"timeout":15}]}],"Stop":[{"hooks":[{"type":"mcp_tool","server":"myboard","tool":"board_stop","input":{"session_id":"${session_id}","stop_hook_active":"${stop_hook_active}","client":"codex"},"timeout":15}]}]}}' codex || return 1
+	install_skill "$HOME/.agents/skills/myboard" codex || return 1
+	[ "$DRY_RUN" = 0 ] || cg_result="would connect"
+	next_step "Codex: $BOARD_ORIGIN is not the board MyBoard's Codex plugin names, and Codex adds plugins only from git or a folder, so MyBoard connected Codex without the plugin: the myboard MCP server in $cg_config, its two hooks in $cg_home/hooks.json and the skill in ~/.agents/skills/myboard."
+	next_step "Codex: sign in to the board once: codex mcp login myboard"
+	codex_approval_step
+	row codex yes "$cg_action" "$cg_result"
+}
+
+undo_codex_mcp() { # CONFIG SAFETY URL: the myboard server MyBoard added to Codex's config.toml
+	need_codex "the myboard MCP server in $1" || return 1
+	uc_now=$(resolve_path "${CODEX_HOME:-$HOME/.codex}/config.toml") || return 1
+	if [ "$uc_now" != "$1" ]; then
+		warn "Codex now reads $uc_now, not $1, so the myboard MCP server in $1 stays; take it out by hand"
+		return 1
+	fi
+	uc_has=$(codex_mcp_url)
+	if [ -z "$uc_has" ]; then
+		say "  the myboard MCP server was already gone from $1"
+	elif [ "$uc_has" = "$3" ]; then
+		act "codex mcp remove myboard" codex_quiet mcp remove myboard || return 1
+	else
+		say "  kept the myboard MCP server in $1: it changed after install"
+	fi
+	report_safety "$2"
 }
 
 need_codex() { have codex || warn "codex is not on PATH, so $1 stays"; }
@@ -1233,7 +1375,9 @@ usage: sh install.sh [--token-file PATH | --token TOKEN] [--origin URL | --local
                      with neither, on a terminal, it asks for the token without echoing it
   --origin URL       the board, scheme://host[:port]
   --local            the board in the MyBoard Mac app, and the myboard-local plugins
-  --marketplace SRC  where Claude Code and Codex find the plugins (default Founds-ai/myboard-plugin)
+  --marketplace SRC  where Claude Code and Codex find the plugins (default Founds-ai/myboard-plugin,
+                     or the marketplace a board serves at /plugin/marketplace.json, when the
+                     plugins name another board)
   --only APPS        comma-separated: claude-code,codex,cursor,hermes,gemini,antigravity
   --dry-run          print every action, change nothing
   --uninstall        take back exactly what this installer added
@@ -1253,7 +1397,7 @@ parse_args() {
 					--origin) ORIGIN=$2 && ORIGIN_GIVEN=1 ;;
 					--token) TOKEN=$2 ;;
 					--token-file) TOKEN_FILE=$2 ;;
-					--marketplace) MARKETPLACE=$2 ;;
+					--marketplace) MARKETPLACE=$2 && MARKETPLACE_GIVEN=1 ;;
 					--only) ONLY=$2 ;;
 				esac
 				shift 2
@@ -1369,6 +1513,32 @@ board_settings() {
 	esac
 }
 
+# plugin_routes: where Claude Code and Codex get MyBoard for BOARD_ORIGIN, in CC_MARKETPLACE,
+# CX_MARKETPLACE and CX_ROUTE (plugin, or config: no plugin). The cloud plugins in the default
+# marketplace name PLUGIN_ORIGIN, and myboard-local the Mac app, so for any other board:
+#   https  Claude Code takes the marketplace that board serves, stamped with itself; Codex, which
+#          adds marketplaces only from git or a folder, is connected without its plugin
+#   http   nothing can serve Claude Code a plugin (it refuses an http archive), so the install is
+#          refused, before anything changes, unless no app that needs a plugin is in it
+# A --marketplace given is used as it is.
+plugin_routes() {
+	CC_MARKETPLACE=$MARKETPLACE
+	CX_MARKETPLACE=$MARKETPLACE
+	CX_ROUTE=plugin
+	[ "$MARKETPLACE_GIVEN" = 0 ] && [ "$LOCAL" = 0 ] || return 0
+	[ "$(lower "$BOARD_ORIGIN")" != "$(lower "$PLUGIN_ORIGIN")" ] || return 0
+	case $BOARD_ORIGIN in
+		https://*)
+			CC_MARKETPLACE=$BOARD_ORIGIN/plugin/marketplace.json
+			CX_ROUTE=config
+			;;
+		*)
+			selected claude-code || selected codex || return 0
+			die "$BOARD_ORIGIN is an http board, and Claude Code installs MyBoard's plugin only over https. For the board in the MyBoard Mac app, run this again with --local. For another board, give its https origin, or leave out Claude Code and Codex with --only (cursor,hermes,gemini,antigravity)."
+			;;
+	esac
+}
+
 credential_field() { # FIELD: that field of the credentials file
 	tr -d '\r\n' < "$CREDENTIALS" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p"
 }
@@ -1379,8 +1549,13 @@ main_install() {
 	say "MyBoard installer$([ "$DRY_RUN" = 0 ] || printf ' (dry run: nothing will change)')"
 	say "  board   $ORIGIN ($mi_kind)"
 	say "  folder  $MB_HOME"
+	# Which board this is decides where the plugins come from, and may refuse it, so it is worked
+	# out before anything is asked or changed.
+	board_settings
+	plugin_routes
 	if [ -z "$TOKEN" ] && [ "$YES" = 0 ] && [ "$DRY_RUN" = 0 ] && [ ! -f "$CREDENTIALS" ] && open_tty; then
 		ask_token
+		board_settings
 	fi
 	confirm
 
@@ -1408,7 +1583,6 @@ main_install() {
 	fi
 	say "hook client"
 	write_file "$HOOK" 755 core "$(emit_hook_sh)" || FAILED=1
-	board_settings
 
 	for mi_app in $APPS; do
 		mi_fn=$(printf '%s' "$mi_app" | sed 's/-/_/g')
@@ -1532,6 +1706,7 @@ undo_line() { # APP KIND TARGET SAFETY DATA: take back one recorded line; 1 keep
 		claude-marketplace) need_claude "$3" && act "claude plugin marketplace remove $3 --scope user" claude_cli plugin marketplace remove "$3" --scope user ;;
 		codex-plugin) need_codex "$3" && act "codex plugin remove $3" codex_cli plugin remove "$3" ;;
 		codex-marketplace) need_codex "$3" && act "codex plugin marketplace remove $3" codex_cli plugin marketplace remove "$3" ;;
+		codex-mcp) undo_codex_mcp "$3" "$4" "$5" ;;
 		hermes-mcp) undo_hermes_mcp "$3" "$4" "$5" ;;
 		hermes-hook) undo_hermes_hook "$3" "$4" "$5" ;;
 		json) undo_json "$3" "$4" "$5" ;;

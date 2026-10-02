@@ -169,6 +169,24 @@ plugin uses only UserPromptSubmit and Stop.
 On Stop, `{"systemMessage":"…"}` shows a warning to the person and does not continue the turn (a
 quiet-mode reminder). Codex has no continuation cap.
 
+**Another board** (one the plugins in this repo do not name, at https). Codex adds
+marketplaces only from git or a folder, so it cannot take the marketplace such a board serves.
+`install.sh` connects it without the plugin:
+- it appends `[mcp_servers.myboard]` (`url = "<origin>/api/mcp"`) to `$CODEX_HOME/config.toml`;
+- it puts the plugin's two hooks in `$CODEX_HOME/hooks.json` and the skill in
+  `~/.agents/skills/myboard`;
+- uninstall takes the server back with `codex mcp remove myboard`.
+
+It does not run `codex mcp add --url`, which writes the same table: when the board offers OAuth,
+that command then opens a browser and waits up to 300 s for a sign-in (`cli/src/mcp_cmd.rs`,
+`DEFAULT_OAUTH_TIMEOUT_SECS`), and would stall an install an agent runs. The table is checked
+with `codex mcp get` before and after; a `config.toml` Codex can no longer read is put back.
+
+Proven with 0.160.0 in a sandbox `CODEX_HOME`:
+- `codex mcp get myboard` reads the server;
+- the app-server's `hooks/list` loads both hooks (`source: user`, `untrusted` until approved);
+- uninstall left `config.toml` byte for byte as it was.
+
 **Authentication.**
 - Cloud: OAuth, through `codex mcp login myboard`. It finds a plugin's server. Proven: it reached
   OAuth discovery.
@@ -396,3 +414,11 @@ Both use camelCase JSON.
      under `sh` and 1.0 s under `dash`.
    - So only a payload near 8 MB to a board that also takes nearly 9 s can pass Hermes's 10 s.
      Hermes then stops the hook and carries on without its context, as with any hook failure.
+5. **A board the plugins do not name gets its own route.** `install.sh` keeps the stamp it was
+   built with in `PLUGIN_ORIGIN`, which a board serving the file does not rewrite (it rewrites
+   only `MYBOARD_DEFAULT_ORIGIN`), and compares the board's origin with it.
+   - At https, Claude Code adds `<origin>/plugin/marketplace.json`, the marketplace the board
+     serves, and Codex is connected without its plugin (above).
+   - At http, other than the Mac app's `--local`, the install is refused while Claude Code or
+     Codex is in it; Claude Code installs plugins only over https.
+   - A `--marketplace` given is used as it is.

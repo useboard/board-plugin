@@ -142,6 +142,22 @@ sh install.sh --dry-run                     # print every step, change nothing
 sh install.sh --uninstall                   # take back exactly what it added
 ```
 
+### A board of your own
+
+A board you host serves its own installer at `<origin>/install`. The plugins in this repo name
+`board.founds.dev`, so for a board at any other origin `install.sh` takes another route:
+
+- **Claude Code** gets the marketplace that board serves, `<origin>/plugin/marketplace.json`,
+  whose plugin names the board.
+- **Codex** gets no plugin, because it adds marketplaces only from git or a folder. Instead:
+  - `[mcp_servers.myboard]` is added to `~/.codex/config.toml`;
+  - the plugin's two hooks go in `~/.codex/hooks.json`, and the skill in `~/.agents/skills/myboard`;
+  - then sign in with `codex mcp login myboard`, and approve the hooks once.
+- **An http board** (other than the Mac app, which is `--local`) is refused while Claude Code or
+  Codex is in the run, because Claude Code installs plugins only over https. Name the apps that
+  need no plugin with `--only`.
+- **`--marketplace`**, when you give it, is used as it is.
+
 `--token <token>` works too, but the token then lands in your shell history and shows in `ps`
 while the installer runs: prefer `--token-file` or the prompt. `sh install.sh --help` lists the
 rest: `--origin`, `--only`, `--marketplace` and `--yes`. It edits JSON with node, python3 or, on

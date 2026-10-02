@@ -309,6 +309,7 @@ markets() {
     [ -n "$name" ] || continue
     field=repo
     [ "$source" = directory ] && field=path
+    [ "$source" = url ] && field=url
     printf '%s\n  {\n    "name": "%s",\n    "source": "%s",\n    "%s": "%s"\n  }' "$sep" "$name" "$source" "$field" "$where"
     sep=,
   done < "$S/marketplaces"
@@ -320,7 +321,8 @@ case "$*" in
   "plugin marketplace list --json") markets ;;
   "plugin list --json") plugins ;;
   "plugin marketplace add "*" --scope user")
-    if [ -d "$4" ]; then src=directory where=$(cd "$4" && pwd -P); else src=github where=$4; fi
+    if [ -d "$4" ]; then src=directory where=$(cd "$4" && pwd -P)
+    else case $4 in *://*) src=url where=$4 ;; *) src=github where=$4 ;; esac; fi
     grep -q "^myboard$T" "$S/marketplaces" || printf 'myboard\t%s\t%s\n' "$src" "$where" >> "$S/marketplaces"
     echo "added marketplace myboard" ;;
   "plugin marketplace update "*) echo "updated marketplace $4" ;;
@@ -381,6 +383,21 @@ case "$*" in
     grep -q "^myboard$T" "$S/codex-markets" || { echo "Error: marketplace \`myboard\` is not configured" >&2; exit 1; }
     drop "$3" "$S/codex-plugins"; printf '%s\ttrue\n' "$3" >> "$S/codex-plugins"; echo "Installed $3" ;;
   "plugin remove "*) drop "$3" "$S/codex-plugins"; echo "Removed plugin $3" ;;
+  "mcp get myboard --json" | "mcp remove myboard")
+    C=${CODEX_HOME:-$HOME/.codex}/config.toml
+    # An inline mcp_servers table and a [mcp_servers.…] header cannot both be: Codex fails to load.
+    if grep -q '^mcp_servers = {' "$C" 2>/dev/null && grep -q '^\[mcp_servers\.' "$C"; then
+      echo "Error: failed to load config.toml: duplicate key mcp_servers" >&2; exit 1
+    fi
+    url=$(awk '/^\[/ { in_t = ($0 == "[mcp_servers.myboard]") } in_t && /^url = / { sub(/^url = "/, ""); sub(/"$/, ""); print }' "$C" 2>/dev/null)
+    if [ "$2" = remove ]; then
+      [ -n "$url" ] || { echo "No MCP server named 'myboard' found."; exit 0; }
+      awk '/^\[/ { skip = ($0 == "[mcp_servers.myboard]") } !skip' "$C" > "$C.t" && mv "$C.t" "$C"
+      echo "Removed global MCP server 'myboard'."
+    else
+      [ -n "$url" ] || { echo "Error: No MCP server named 'myboard' found." >&2; exit 1; }
+      printf '{\n  "name": "myboard",\n  "enabled": true,\n  "transport": {\n    "type": "streamable_http",\n    "url": "%s",\n    "http_headers": null\n  }\n}\n' "$url"
+    fi ;;
   *) echo "stub codex: unexpected: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -439,7 +456,7 @@ inst() {
   mkdir -p "$ihome"
   env -i PATH="${IPATH:-$STUBS:/usr/bin:/bin:/usr/sbin:/sbin}" HOME="$ihome" \
     STUB_LOG="$RUN/stub-$iname.log" STUB_STATE="$RUN/stub-$iname" ${TTY_ANSWER:+MYBOARD_TTY="$TTY_ANSWER"} \
-    "$ISH" "$INSTALL" "$@" > "$RUN/i.out" 2>&1
+    "$ISH" "${IINSTALL:-$INSTALL}" "$@" > "$RUN/i.out" 2>&1
   CODE=$?
   OUT=$(cat "$RUN/i.out")
   printf '%s\n' "$OUT" >> "$SEEN.install"
@@ -449,6 +466,7 @@ snapshot() { (cd "$1" && find . -print | sort | while IFS= read -r f; do [ -f "$
 TTY_ANSWER=
 IHOME=
 IPATH=
+IINSTALL=
 printf '%s\n' "$TOKEN" > "$RUN/token-file"
 
 inst cloud --yes --token-file "$RUN/token-file" --marketplace "$REPO" --only claude-code
@@ -895,6 +913,97 @@ check "... and uninstalls, leaving their folders as they were" \
   sh -c '[ "$1" -eq 0 ] && [ ! -e "$2/.myboard" ] && [ -z "$(find "$2/.cursor" "$2/.gemini" -type f ! -name settings.json -print)" ]' sh "$CODE" "$IHOME"
 check "... and nothing in the path was ever run" sh -c '[ -z "$(find "$1" -name "PWNED*" -print)" ] && [ ! -e PWNED3 ]' sh "$RUN"
 IHOME=
+
+# ------------------------------------------------------------------- a board of another origin
+section "install.sh: a board other than the one its plugins name (run with $ISH)"
+# A board serves install.sh with MYBOARD_DEFAULT_ORIGIN rewritten to itself, and nothing else
+# (board lib/plugin/stamp.ts); these copies are made the same way.
+served() { sed "s|^MYBOARD_DEFAULT_ORIGIN='[^']*'\$|MYBOARD_DEFAULT_ORIGIN='$1'|" "$INSTALL" > "$2"; }
+served https://self.example "$RUN/served-https.sh"
+served http://127.0.0.1:4137 "$RUN/served-mac.sh"
+check "served copies: only the default-origin line differs" \
+  sh -c '[ "$(diff "$1" "$2" | grep -c "^[<>]")" = 2 ] && grep -q "^MYBOARD_DEFAULT_ORIGIN=.https://self.example.$" "$2"' sh "$INSTALL" "$RUN/served-https.sh"
+
+IINSTALL=$RUN/served-https.sh
+inst self-cc --yes --token "$TOKEN" --only claude-code
+check "self-hosted https: Claude Code adds the board's own marketplace, by URL" \
+  test "$(lines "$RUN/stub-self-cc.log" "claude plugin marketplace add https://self.example/plugin/marketplace.json --scope user")" = 1
+check "... installs myboard@myboard from it, and still says /mcp → Authenticate" \
+  sh -c '[ "$(grep -c -x -F "claude plugin install myboard@myboard --scope user" "$1")" = 1 ] && printf "%s" "$2" | grep -q "Authenticate"' sh "$RUN/stub-self-cc.log" "$OUT"
+inst self-cc --yes --only claude-code
+check "... a second run updates that marketplace instead of adding it again" \
+  sh -c '[ "$(grep -c -x -F "claude plugin marketplace update myboard" "$1")" = 1 ] && [ "$(grep -c "marketplace add" "$1")" = 1 ]' sh "$RUN/stub-self-cc.log"
+inst self-cc --yes --uninstall
+check "... and uninstall removes the plugin and the marketplace" \
+  sh -c 'grep -q -x -F "claude plugin uninstall myboard@myboard --scope user" "$1" && grep -q -x -F "claude plugin marketplace remove myboard --scope user" "$1"' sh "$RUN/stub-self-cc.log"
+
+XH=$RUN/homes/self-cx/.codex
+mkdir -p "$XH"
+printf 'model = "x"\n' > "$XH/config.toml"
+inst self-cx --yes --token "$TOKEN" --only codex
+check "self-hosted https: Codex gets no plugin, since it adds marketplaces only from git or a folder" \
+  sh -c '[ "$1" -eq 0 ] && ! grep -q -E "plugin (marketplace add|add)" "$2"' sh "$CODE" "$RUN/stub-self-cx.log"
+check "... config.toml gains [mcp_servers.myboard] at the board, the person's lines kept" \
+  test "$(cat "$XH/config.toml")" = "$(printf 'model = "x"\n\n[mcp_servers.myboard]\nurl = "https://self.example/api/mcp"')"
+check "... hooks.json gets the two mcp_tool hooks on that server" \
+  jtrue "$XH/hooks.json" "const h = (e) => d.hooks[e][0].hooks[0]; h('UserPromptSubmit').type === 'mcp_tool' && h('UserPromptSubmit').server === 'myboard' && h('UserPromptSubmit').tool === 'board_capture' && h('UserPromptSubmit').input.client === 'codex' && h('Stop').tool === 'board_stop' && h('Stop').input.stop_hook_active === '\${stop_hook_active}' && h('Stop').timeout === 15"
+check "... the skill goes to ~/.agents/skills/myboard" cmp -s "$RUN/homes/self-cx/.agents/skills/myboard/SKILL.md" "$REPO/shared/skills/myboard/SKILL.md"
+check "... and it says so, then asks for the sign-in and the approval" \
+  sh -c 'printf "%s" "$1" | grep -q "without the plugin" && printf "%s" "$1" | grep -q "codex mcp login myboard" && printf "%s\n" "$1" | sed -n "/^Next:\$/,\$p" | grep -q "^Approve MyBoard.s hooks once in Codex"' sh "$OUT"
+cp "$XH/config.toml" "$RUN/self-cx-config.after"
+cp "$XH/hooks.json" "$RUN/self-cx-hooks.after"
+inst self-cx --yes --only codex
+check "... a second run changes nothing" sh -c 'cmp -s "$1" "$2" && cmp -s "$3" "$4"' sh "$XH/config.toml" "$RUN/self-cx-config.after" "$XH/hooks.json" "$RUN/self-cx-hooks.after"
+inst self-cx --yes --uninstall
+check "... uninstall: codex mcp remove myboard, and config.toml is the person's again" \
+  sh -c 'grep -q -x -F "codex mcp remove myboard" "$1" && [ "$(cat "$2")" = "model = \"x\"" ]' sh "$RUN/stub-self-cx.log" "$XH/config.toml"
+check "... the hooks.json and the skill MyBoard made are gone" sh -c '[ ! -e "$1/hooks.json" ] && [ ! -e "$2/.agents" ]' sh "$XH" "$RUN/homes/self-cx"
+
+XT=$RUN/homes/self-theirs/.codex
+mkdir -p "$XT"
+printf '[mcp_servers.myboard]\nurl = "https://mine.example/mcp"\n' > "$XT/config.toml"
+cp "$XT/config.toml" "$RUN/self-theirs.before"
+inst self-theirs --yes --token "$TOKEN" --only codex
+check "self-hosted, Codex: an MCP server named myboard that is not MyBoard's: stops, changes nothing" \
+  sh -c '[ "$1" -ne 0 ] && cmp -s "$2" "$3" && [ ! -e "$4/hooks.json" ] && printf "%s" "$5" | grep -q "codex mcp remove myboard"' \
+  sh "$CODE" "$XT/config.toml" "$RUN/self-theirs.before" "$XT" "$OUT"
+
+seed self-plugin codex-plugins "myboard@myboard${TAB}true"
+inst self-plugin --yes --token "$TOKEN" --only codex
+check "self-hosted, Codex: MyBoard's plugin for the other board is installed: stops, naming it" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "codex plugin remove myboard@myboard" && [ ! -e "$3" ]' sh "$CODE" "$OUT" "$RUN/homes/self-plugin/.codex/config.toml"
+
+XB=$RUN/homes/self-bad/.codex
+mkdir -p "$XB"
+printf 'mcp_servers = { other = { url = "https://o.example/mcp" } }\n' > "$XB/config.toml"
+cp "$XB/config.toml" "$RUN/self-bad.before"
+inst self-bad --yes --token "$TOKEN" --only codex
+check "self-hosted, Codex: a config.toml Codex cannot load after the edit is put back as it was" \
+  sh -c '[ "$1" -ne 0 ] && cmp -s "$2" "$3" && ! grep -q codex-mcp "$4" 2>/dev/null' sh "$CODE" "$XB/config.toml" "$RUN/self-bad.before" "$RUN/homes/self-bad/.myboard/installed"
+IINSTALL=
+
+inst self-flag --yes --token "$TOKEN" --origin https://other.example --only claude-code
+check "--origin https://… other than the stamp: the same, the marketplace at that board" \
+  test "$(lines "$RUN/stub-self-flag.log" "claude plugin marketplace add https://other.example/plugin/marketplace.json --scope user")" = 1
+inst self-given --yes --token "$TOKEN" --origin https://other.example --marketplace "$REPO" --only claude-code,codex
+check "... but a --marketplace given is used as it is, by Claude Code and by Codex's plugin" \
+  sh -c '[ "$(grep -c -x -F "claude plugin marketplace add $2 --scope user" "$1")" = 1 ] && grep -q -x -F "codex plugin add myboard@myboard" "$1"' sh "$RUN/stub-self-given.log" "$REPO"
+
+inst http1 --yes --token "$TOKEN" --origin http://board.lan:8080
+check "an http board without --local: refused, pointing at --local, nothing written" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q -- "--local" && [ -z "$(find "$3" -mindepth 1 -print)" ] && [ ! -s "$4" ]' \
+  sh "$CODE" "$OUT" "$RUN/homes/http1" "$RUN/stub-http1.log"
+IINSTALL=$RUN/served-mac.sh
+inst http-mac --yes --token "$TOKEN"
+check "the Mac app's installer run without --local: refused, pointing at --local" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q -- "--local" && [ -z "$(find "$3" -mindepth 1 -print)" ]' sh "$CODE" "$OUT" "$RUN/homes/http-mac"
+inst http-mac --yes --local --token "$TOKEN" --marketplace "$REPO" --only claude-code
+check "... and with --local it installs myboard-local" test "$(lines "$RUN/stub-http-mac.log" "claude plugin install myboard-local@myboard --scope user")" = 1
+IINSTALL=
+mkdir -p "$RUN/homes/http-hooks/.cursor"
+inst http-hooks --yes --token "$TOKEN" --origin http://board.lan:8080 --only cursor,hermes
+check "an http board for apps with no plugin (--only cursor,hermes): installs" \
+  jtrue "$RUN/homes/http-hooks/.cursor/mcp.json" "d.mcpServers.myboard.url === 'http://board.lan:8080/api/mcp'"
 
 check "the token never appeared in the installer's output" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$SEEN.install"
 

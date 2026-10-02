@@ -1,6 +1,7 @@
 // Renders install.sh from installer/install.src.sh. Every @@MARKER@@ is replaced by its source, so
 // install.sh is one self-contained file:
-//   @@ORIGIN@@       the origin in ORIGIN
+//   @@ORIGIN@@       the origin in ORIGIN, which a board serving install.sh rewrites to itself
+//   @@PLUGIN_ORIGIN@@  the same origin, which nothing rewrites: the board the plugins name
 //   @@HOOK_SH@@      shared/hook.sh, in a heredoc
 //   @@SKILL_MD@@     shared/skills/myboard/SKILL.md, in a heredoc
 //   @@CURSOR_RULE@@, @@GEMINI_MD@@, @@ANTIGRAVITY_RULE@@   cursor/rules/myboard.mdc,
@@ -29,6 +30,7 @@ export function renderInstaller(repo) {
   const parts = {
     '@@GENERATED@@': 'Generated from installer/install.src.sh by scripts/build.mjs: edit that, not this.',
     '@@ORIGIN@@': read('ORIGIN').trim(),
+    '@@PLUGIN_ORIGIN@@': read('ORIGIN').trim(),
     '@@HOOK_SH@@': heredoc('shared/hook.sh', 'MYBOARD_EMBEDDED_HOOK_SH'),
     '@@SKILL_MD@@': heredoc('shared/skills/myboard/SKILL.md', 'MYBOARD_EMBEDDED_SKILL_MD'),
     '@@CURSOR_RULE@@': heredoc('cursor/rules/myboard.mdc', 'MYBOARD_EMBEDDED_CURSOR_RULE'),
