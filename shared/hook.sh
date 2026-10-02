@@ -6,28 +6,37 @@
 #     event   prompt | stop | session-start | tool
 #     client  cursor | hermes | gemini | antigravity | codex | claude-code
 #
-# It reads the app's hook payload from stdin (at most 256 KB), POSTs it to
+# It reads the app's hook payload from stdin, byte for byte (at most 256 KB), POSTs it to
 # <origin>/api/agents/hook?event=<event>&client=<client>, and prints the board's answer when
-# the board answered 2xx with a JSON object, else {}. It always exits 0: a broken board must
-# never break the app. A problem is reported in one line on stderr, never with the token.
+# the board answered 2xx with a JSON object, else {}. It always exits 0, even when stopped by
+# TERM or HUP: a broken board must never break the app. A problem is reported in one line on
+# stderr, never with the token.
 #
 # The origin and token come from ${MYBOARD_HOME:-~/.myboard}/credentials, which install.sh
 # writes: {"origin":"https://…","token":"fb_…"}. MYBOARD_ORIGIN overrides the origin only.
-# The token is handed to curl in a private config file, so it never shows in `ps`.
+# The token reaches curl in a private config file (deleted as soon as curl returns), never on
+# its command line, so ps never shows it; curl -q keeps ~/.curlrc out of it.
 
 LC_ALL=C
 export LC_ALL
 MAX_BYTES=262144
+ANSWERED=0
 
 reply_empty() {
   [ -z "${1:-}" ] || printf '%s\n' "myboard hook: $1" >&2
-  printf '{}\n'
+  if [ "$ANSWERED" = 0 ]; then
+    ANSWERED=1
+    printf '{}\n'
+  fi
   exit 0
 }
+trap '' PIPE
+trap 'reply_empty' HUP TERM
 
-# Read the whole payload first, so the app never writes into a closed pipe, then keep at most
-# MAX_BYTES + 1 of it: one byte more than the cap is how an oversized payload is recognised.
-payload=$(head -c $((MAX_BYTES + 1)); cat > /dev/null)
+# Read the whole payload first, so the app never writes into a closed pipe. The x keeps any
+# trailing newlines, and one byte more than the cap is how an oversized payload is recognised.
+payload=$(head -c $((MAX_BYTES + 1)); printf x; cat > /dev/null)
+payload=${payload%x}
 
 case ${1:-} in
   prompt | stop | session-start | tool) ;;
@@ -40,6 +49,7 @@ esac
 [ "${#payload}" -le "$MAX_BYTES" ] || reply_empty "payload over 256 KB, not sent"
 [ -n "$payload" ] || payload='{}'
 
+[ -n "${HOME:-}${MYBOARD_HOME:-}" ] || reply_empty "neither HOME nor MYBOARD_HOME is set"
 dir=${MYBOARD_HOME:-$HOME/.myboard}
 case $dir in
   '~') dir=$HOME ;;
@@ -70,21 +80,26 @@ command -v curl > /dev/null 2>&1 || reply_empty "curl is not installed"
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/myboard-hook.XXXXXX" 2> /dev/null) || reply_empty "cannot create a temporary directory"
 trap 'rm -rf "$tmp"' EXIT
-trap 'exit 0' HUP INT TERM
 printf 'header = "authorization: Bearer %s"\n' "$token" > "$tmp/auth"
 
-status=$(printf '%s' "$payload" | curl -sS --max-time 5 -K "$tmp/auth" -X POST \
+status=$(printf '%s' "$payload" | curl -q -sS --connect-timeout 2 --max-time 5 -K "$tmp/auth" -X POST \
   -H 'content-type: application/json' --data-binary @- -o "$tmp/body" -w '%{http_code}' \
   "$origin/api/agents/hook?event=$1&client=$2" 2> "$tmp/error")
-[ $? -eq 0 ] || reply_empty "board not reached at $origin: $(head -n 1 "$tmp/error")"
+sent=$?
+rm -f "$tmp/auth"
+[ "$sent" -eq 0 ] || reply_empty "board not reached at $origin: $(head -n 1 "$tmp/error")"
 case $status in
   2??) ;;
   *) reply_empty "board at $origin answered HTTP $status" ;;
 esac
 
-body=$(cat "$tmp/body")
+body=$(cat "$tmp/body" 2> /dev/null)
 case $(printf '%s' "$body" | tr -d ' \t\r\n' | head -c 1) in
-  '{') printf '%s\n' "$body" ;;
+  '') reply_empty ;;
+  '{')
+    ANSWERED=1
+    printf '%s\n' "$body"
+    ;;
   *) reply_empty "board at $origin answered something other than a JSON object" ;;
 esac
 exit 0

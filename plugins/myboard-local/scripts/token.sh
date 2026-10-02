@@ -15,6 +15,11 @@
 LC_ALL=C
 export LC_ALL
 
+if [ -z "${HOME:-}${MYBOARD_HOME:-}" ]; then
+  printf '%s\n' "myboard: neither HOME nor MYBOARD_HOME is set" >&2
+  printf '{}\n'
+  exit 0
+fi
 dir=${MYBOARD_HOME:-$HOME/.myboard}
 case $dir in
   '~') dir=$HOME ;;

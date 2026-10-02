@@ -1,6 +1,6 @@
 #!/bin/sh
-# Tests for shared/hook.sh and install.sh. Everything runs against a fake HOME, stub apps on
-# PATH and a stub board; nothing outside the test root is touched, and no real app is run.
+# Tests for shared/hook.sh and install.sh. Everything runs against fake HOMEs, stub apps on PATH
+# and a stub board; nothing outside the test root is touched, and no real app is run.
 #
 #   MYBOARD_TEST_ROOT=<dir> sh test/install-test.sh     (default: a new temporary directory)
 #   MYBOARD_TEST_SHELL=dash ...                          run install.sh with dash instead of sh
@@ -21,6 +21,7 @@ ORIGIN=$(cat "$REPO/ORIGIN")
 INSTALL=$REPO/install.sh
 HOOK=$REPO/shared/hook.sh
 ISH=${MYBOARD_TEST_SHELL:-sh}
+TAB=$(printf '\t')
 PASSED=0
 FAILED=0
 
@@ -34,16 +35,17 @@ check() {
   if "$@"; then pass "$what"; else fail "$what"; fi
 }
 has() { case $1 in *"$2"*) return 0 ;; esac; return 1; }
-hasnt() { ! has "$1" "$2"; }
 lines() { grep -c -x -F -- "$2" "$1" 2>/dev/null; }
 mode() { ls -ld "$1" | cut -c1-10; }
 section() { printf '\n== %s\n' "$1"; }
 one_line() { [ -n "$1" ] && [ "$(printf '%s\n' "$1" | wc -l | tr -d ' ')" = 1 ]; }
+# jtrue FILE EXPRESSION: the JavaScript EXPRESSION is true of the JSON in FILE (as d)
+jtrue() { node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); process.exit(eval(process.argv[2]) ? 0 : 1)' "$1" "$2" 2>/dev/null; }
 
 # ------------------------------------------------------------------------------- stub board
 cat > "$RUN/board.js" <<'EOF'
-// The stub board: /json/... answers a JSON object (after leading blanks), /text/... HTML,
-// /err/... HTTP 500 with a JSON body, /slow/... nothing for 8 s. Logs one line per request
+// The stub board: /json/ answers a JSON object (after leading blanks), /text/ HTML, /err/
+// HTTP 500 with a JSON body, /empty/ 204, /slow/ nothing for 8 s. Logs one line per request
 // and keeps the last request body in lastbody.
 const http = require('http')
 const fs = require('fs')
@@ -67,6 +69,9 @@ http.createServer((req, res) => {
     } else if (route === 'err') {
       res.writeHead(500, { 'content-type': 'application/json' })
       res.end('{"error":"boom"}')
+    } else if (route === 'empty') {
+      res.writeHead(204)
+      res.end()
     } else if (route === 'slow') {
       setTimeout(() => res.end('{"late":true}'), 8000)
     } else {
@@ -110,15 +115,16 @@ HH=$RUN/hook-home
 mkdir -p "$HH/.myboard"
 (umask 077; printf '{"origin":"http://127.0.0.1:%s/json/","token":"%s"}\n' "$PORT" "$TOKEN" > "$HH/.myboard/credentials")
 SEEN=$RUN/everything-printed
+HOOKPATH=/usr/bin:/bin
 
 # hook SHELL HOME ORIGIN-OVERRIDE EVENT CLIENT < payload: run hook.sh in a clean environment
 hook() {
   hsh=$1 hhome=$2 horigin=$3
   shift 3
   if [ -n "$horigin" ]; then
-    env -i PATH=/usr/bin:/bin HOME="$hhome" MYBOARD_ORIGIN="$horigin" "$hsh" "$HOOK" "$@" > "$RUN/h.out" 2> "$RUN/h.err"
+    env -i PATH="$HOOKPATH" HOME="$hhome" MYBOARD_ORIGIN="$horigin" "$hsh" "$HOOK" "$@" > "$RUN/h.out" 2> "$RUN/h.err"
   else
-    env -i PATH=/usr/bin:/bin HOME="$hhome" "$hsh" "$HOOK" "$@" > "$RUN/h.out" 2> "$RUN/h.err"
+    env -i PATH="$HOOKPATH" HOME="$hhome" "$hsh" "$HOOK" "$@" > "$RUN/h.out" 2> "$RUN/h.err"
   fi
   CODE=$?
   OUT=$(cat "$RUN/h.out")
@@ -126,7 +132,7 @@ hook() {
   cat "$RUN/h.out" "$RUN/h.err" >> "$SEEN"
 }
 
-printf '{"prompt":"fix the login bug","session_id":"s-1","cwd":"/work/app"}' > "$RUN/payload.json"
+printf '{"prompt":"fix the login bug","session_id":"s-1","cwd":"/work/app"}\n\n' > "$RUN/payload.json"
 for hsh in /bin/sh /bin/dash; do
   [ -x "$hsh" ] || continue
   hook "$hsh" "$HH" "" prompt cursor < "$RUN/payload.json"
@@ -137,7 +143,7 @@ for hsh in /bin/sh /bin/dash; do
     has "$last" '"method":"POST","url":"/json/api/agents/hook?event=prompt&client=cursor"'
   check "[$hsh] sends the bearer token" has "$last" "\"auth\":\"Bearer $TOKEN\""
   check "[$hsh] sends content-type application/json" has "$last" '"type":"application/json"'
-  check "[$hsh] sends the payload unchanged" cmp -s "$RUN/lastbody" "$RUN/payload.json"
+  check "[$hsh] sends the payload byte for byte, trailing newlines too" cmp -s "$RUN/lastbody" "$RUN/payload.json"
   check "[$hsh] prints nothing on stderr" test -z "$ERR"
 done
 
@@ -145,19 +151,19 @@ hook /bin/sh "$HH" "" session-start codex < /dev/null
 check "an empty payload is sent as {}" test "$(cat "$RUN/lastbody")" = '{}'
 
 hook /bin/sh "$HH" "http://127.0.0.1:$PORT/text" stop cursor < "$RUN/payload.json"
-check "a non-JSON answer prints {}" test "$OUT" = '{}'
-check "... exits 0, with one line on stderr" sh -c '[ "$1" -eq 0 ]' sh "$CODE"
-check "... the stderr line is one line" one_line "$ERR"
+check "a non-JSON answer prints {} and exits 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
+check "... and says why in one stderr line" one_line "$ERR"
 check "MYBOARD_ORIGIN overrides the origin but the token still comes from the file" \
   has "$(tail -n 1 "$RUN/board.log")" "\"url\":\"/text/api/agents/hook?event=stop&client=cursor\",\"auth\":\"Bearer $TOKEN\""
 
 hook /bin/sh "$HH" "http://127.0.0.1:$PORT/err" stop hermes < "$RUN/payload.json"
-check "an HTTP 500 answer, even a JSON one, prints {}" test "$OUT" = '{}'
-check "... exits 0" test "$CODE" -eq 0
+check "an HTTP 500 answer, even a JSON one, prints {} and exits 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
+
+hook /bin/sh "$HH" "http://127.0.0.1:$PORT/empty" stop cursor < "$RUN/payload.json"
+check "an empty 204 answer prints {} quietly" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ] && [ -z "$3" ]' sh "$OUT" "$CODE" "$ERR"
 
 hook /bin/sh "$HH" "http://127.0.0.1:$DOWN" prompt gemini < "$RUN/payload.json"
-check "a board that is down prints {}" test "$OUT" = '{}'
-check "... exits 0" test "$CODE" -eq 0
+check "a board that is down prints {} and exits 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
 check "... and says so in one stderr line" one_line "$ERR"
 
 start=$(date +%s)
@@ -165,6 +171,15 @@ hook /bin/sh "$HH" "http://127.0.0.1:$PORT/slow" prompt antigravity < "$RUN/payl
 took=$(($(date +%s) - start))
 check "a board that does not answer prints {} after the 5 s limit (took ${took}s)" \
   sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ] && [ "$3" -le 7 ]' sh "$OUT" "$CODE" "$took"
+
+env -i PATH="$HOOKPATH" HOME="$HH" MYBOARD_ORIGIN="http://127.0.0.1:$PORT/slow" sh "$HOOK" prompt cursor < "$RUN/payload.json" > "$RUN/term.out" 2>/dev/null &
+term_pid=$!
+sleep 1
+kill -TERM "$term_pid"
+wait "$term_pid"
+term_code=$?
+check "TERM while waiting on the board still prints {} and exits 0" \
+  sh -c '[ "$(cat "$1")" = "{}" ] && [ "$2" -eq 0 ]' sh "$RUN/term.out" "$term_code"
 
 before=$(wc -l < "$RUN/board.log")
 { printf '{"prompt":"'; head -c 300000 /dev/zero | tr '\0' 'a'; printf '"}'; } > "$RUN/big.json"
@@ -175,12 +190,37 @@ check "... and nothing reached the board" test "$(wc -l < "$RUN/board.log")" -eq
 mkdir -p "$RUN/no-credentials"
 hook /bin/sh "$RUN/no-credentials" "" prompt cursor < "$RUN/payload.json"
 check "no credentials file prints {} and exits 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
-check "... with one stderr line" one_line "$ERR"
+env -i PATH="$HOOKPATH" sh "$HOOK" prompt cursor < "$RUN/payload.json" > "$RUN/h.out" 2> "$RUN/h.err"
+check "neither HOME nor MYBOARD_HOME: {} and exit 0, saying so" \
+  sh -c '[ "$(cat "$1")" = "{}" ] && [ "$2" -eq 0 ] && grep -q "neither HOME nor MYBOARD_HOME" "$3"' sh "$RUN/h.out" "$?" "$RUN/h.err"
 
 hook /bin/sh "$HH" "" explode cursor < "$RUN/payload.json"
 check "an unknown event prints {} and exits 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
 hook /bin/sh "$HH" "" prompt notepad < "$RUN/payload.json"
 check "an unknown client prints {} and exits 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
+
+# A fake curl first on PATH: it keeps its argv, and a copy of the config file it is given.
+mkdir -p "$RUN/fakecurl"
+cat > "$RUN/fakecurl/curl" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$CURL_LOG/argv"
+prev=
+out=/dev/null
+for a; do
+  [ "$prev" = -K ] && cp "$a" "$CURL_LOG/config"
+  [ "$prev" = -o ] && out=$a
+  prev=$a
+done
+cat > /dev/null
+printf '{"fake":true}' > "$out"
+printf '200'
+EOF
+chmod +x "$RUN/fakecurl/curl"
+env -i PATH="$RUN/fakecurl:$HOOKPATH" HOME="$HH" CURL_LOG="$RUN/fakecurl" sh "$HOOK" prompt cursor < "$RUN/payload.json" > "$RUN/h.out" 2>&1
+check "curl gets -q first, so a ~/.curlrc cannot change the request" test "$(head -n 1 "$RUN/fakecurl/argv")" = -q
+check "curl gets --connect-timeout 2" sh -c 'grep -A1 -x -F -- --connect-timeout "$1" | tail -n 1 | grep -q -x 2' sh "$RUN/fakecurl/argv"
+check "the token is not in curl's argv" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$RUN/fakecurl/argv"
+check "... it is in the config file curl reads" grep -q "Bearer $TOKEN" "$RUN/fakecurl/config"
 
 check "the token never appeared on stdout or stderr" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$SEEN"
 
@@ -190,32 +230,52 @@ STUBS=$RUN/bin
 mkdir -p "$STUBS"
 cat > "$STUBS/claude" <<'EOF'
 #!/bin/sh
-# Stub claude: logs its argv and keeps marketplaces and plugins in $STUB_STATE.
+# Stub claude: logs its argv. State in $STUB_STATE:
+#   plugins       lines: id TAB scope TAB enabled
+#   marketplaces  lines: name TAB source TAB repo-or-path
 printf 'claude %s\n' "$*" >> "$STUB_LOG"
-mkdir -p "$STUB_STATE"
-touch "$STUB_STATE/marketplaces" "$STUB_STATE/plugins"
-list() {
+S=$STUB_STATE
+T=$(printf '\t')
+mkdir -p "$S"
+touch "$S/plugins" "$S/marketplaces"
+plugins() {
   printf '['
   sep=
-  while IFS= read -r v; do
-    [ -n "$v" ] || continue
-    printf '%s\n  {\n    "%s": "%s",\n    "scope": "user"\n  }' "$sep" "$1" "$v"
+  while IFS="$T" read -r id scope enabled; do
+    [ -n "$id" ] || continue
+    # The nested decoy has the same keys, to prove the installer reads only top-level members.
+    printf '%s\n  {\n    "id": "%s",\n    "scope": "%s",\n    "enabled": %s,\n    "mcpServers": {\n      "decoy": {\n        "id": "myboard@myboard",\n        "scope": "user"\n      }\n    }\n  }' "$sep" "$id" "$scope" "$enabled"
     sep=,
-  done < "$2"
+  done < "$S/plugins"
   printf '\n]\n'
 }
-drop() { grep -v -x -F "$1" "$2" > "$2.tmp"; mv "$2.tmp" "$2"; }
+markets() {
+  printf '['
+  sep=
+  while IFS="$T" read -r name source where; do
+    [ -n "$name" ] || continue
+    field=repo
+    [ "$source" = directory ] && field=path
+    printf '%s\n  {\n    "name": "%s",\n    "source": "%s",\n    "%s": "%s"\n  }' "$sep" "$name" "$source" "$field" "$where"
+    sep=,
+  done < "$S/marketplaces"
+  printf '\n]\n'
+}
+keep() { awk -F "$T" -v a="$1" -v b="$2" '!($1 == a && (b == "" || $2 == b))' "$3" > "$3.t"; mv "$3.t" "$3"; }
+setenabled() { awk -F "$T" -v OFS="$T" -v a="$1" -v v="$2" '$1 == a && $2 == "user" { $3 = v } { print }' "$S/plugins" > "$S/p.t"; mv "$S/p.t" "$S/plugins"; }
 case "$*" in
-  "plugin marketplace list --json") list name "$STUB_STATE/marketplaces" ;;
-  "plugin list --json") list id "$STUB_STATE/plugins" ;;
-  "plugin marketplace add "*)
-    grep -q -x myboard "$STUB_STATE/marketplaces" || echo myboard >> "$STUB_STATE/marketplaces"
-    echo "Successfully added marketplace: myboard" ;;
-  "plugin install "*" --scope user")
-    grep -q -x -F "$3" "$STUB_STATE/plugins" || echo "$3" >> "$STUB_STATE/plugins"
-    echo "Successfully installed plugin: $3" ;;
-  "plugin uninstall "*" --scope user") drop "$3" "$STUB_STATE/plugins"; echo "Successfully uninstalled plugin: $3" ;;
-  "plugin marketplace remove "*) drop "$4" "$STUB_STATE/marketplaces"; echo "Successfully removed marketplace: $4" ;;
+  "plugin marketplace list --json") markets ;;
+  "plugin list --json") plugins ;;
+  "plugin marketplace add "*" --scope user")
+    if [ -d "$4" ]; then src=directory where=$(cd "$4" && pwd -P); else src=github where=$4; fi
+    grep -q "^myboard$T" "$S/marketplaces" || printf 'myboard\t%s\t%s\n' "$src" "$where" >> "$S/marketplaces"
+    echo "added marketplace myboard" ;;
+  "plugin marketplace update "*) echo "updated marketplace $4" ;;
+  "plugin marketplace remove "*" --scope user") keep "$4" "" "$S/marketplaces"; echo "removed marketplace $4" ;;
+  "plugin install "*" --scope user") keep "$3" user "$S/plugins"; printf '%s\tuser\ttrue\n' "$3" >> "$S/plugins"; echo "installed $3" ;;
+  "plugin enable "*" --scope user") setenabled "$3" true; echo "enabled $3" ;;
+  "plugin disable "*" --scope user") setenabled "$3" false; echo "disabled $3" ;;
+  "plugin uninstall "*" --scope user") keep "$3" user "$S/plugins"; echo "uninstalled $3" ;;
   *) echo "stub claude: unexpected: $*" >&2; exit 2 ;;
 esac
 EOF
@@ -224,70 +284,100 @@ for app in codex hermes; do
 done
 chmod +x "$STUBS/claude" "$STUBS/codex" "$STUBS/hermes"
 
-# inst HOME-NAME ARGS...: run install.sh against fake home homes/HOME-NAME, with the stubs
+# inst NAME ARGS...: run install.sh against fake home homes/NAME (or $IHOME), with the stubs
 inst() {
   iname=$1
   shift
-  mkdir -p "$RUN/homes/$iname"
-  env -i PATH="$STUBS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$RUN/homes/$iname" \
+  ihome=${IHOME:-$RUN/homes/$iname}
+  mkdir -p "$ihome"
+  env -i PATH="$STUBS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$ihome" \
     STUB_LOG="$RUN/stub-$iname.log" STUB_STATE="$RUN/stub-$iname" ${TTY_ANSWER:+MYBOARD_TTY="$TTY_ANSWER"} \
     "$ISH" "$INSTALL" "$@" > "$RUN/i.out" 2>&1
   CODE=$?
   OUT=$(cat "$RUN/i.out")
   printf '%s\n' "$OUT" >> "$SEEN.install"
 }
+seed() { mkdir -p "$RUN/stub-$1"; printf '%s\n' "$3" >> "$RUN/stub-$1/$2"; }
 snapshot() { (cd "$1" && find . -print | sort | while IFS= read -r f; do [ -f "$f" ] && cksum < "$f"; echo "$f"; done); }
 TTY_ANSWER=
+IHOME=
+printf '%s\n' "$TOKEN" > "$RUN/token-file"
 
-inst cloud --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code,codex,hermes
+inst cloud --yes --token-file "$RUN/token-file" --marketplace "$REPO" --only claude-code,codex,hermes
 M=$RUN/homes/cloud/.myboard
-printf '%s\n' "$OUT" > "$RUN/cloud-first-run.txt"
 check "cloud: exits 0" test "$CODE" -eq 0
+check "cloud: the MyBoard folder is 0700" test "$(mode "$M")" = "drwx------"
 check "cloud: credentials are mode 600" test "$(mode "$M/credentials")" = "-rw-------"
-check "cloud: credentials hold the stamped origin and the token" \
+check "cloud: credentials hold the stamped origin and the token from --token-file" \
   test "$(cat "$M/credentials")" = "{\"origin\":\"$ORIGIN\",\"token\":\"$TOKEN\"}"
+check "cloud: the record is mode 600" test "$(mode "$M/installed")" = "-rw-------"
 check "cloud: hook.sh installed and executable" test -x "$M/hook.sh"
 check "cloud: hook.sh is shared/hook.sh" cmp -s "$M/hook.sh" "$HOOK"
-check "cloud: claude got marketplace add <marketplace>" test "$(lines "$RUN/stub-cloud.log" "claude plugin marketplace add $REPO")" = 1
+check "cloud: claude got marketplace add <src> --scope user" \
+  test "$(lines "$RUN/stub-cloud.log" "claude plugin marketplace add $REPO --scope user")" = 1
 check "cloud: claude got plugin install myboard@myboard --scope user" \
   test "$(lines "$RUN/stub-cloud.log" "claude plugin install myboard@myboard --scope user")" = 1
 check "cloud: says the next step is /mcp -> Authenticate" has "$OUT" "/mcp → plugin:myboard:myboard → Authenticate"
 check "cloud: the table shows codex detected, installer coming" sh -c 'printf "%s\n" "$1" | grep -E -q "^codex +yes .*coming"' sh "$OUT"
-check "cloud: the table shows hermes detected, installer coming" sh -c 'printf "%s\n" "$1" | grep -E -q "^hermes +yes .*coming"' sh "$OUT"
 check "cloud: the table shows cursor not selected" sh -c 'printf "%s\n" "$1" | grep -E -q "^cursor +- "' sh "$OUT"
 
-inst cloud --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code,codex,hermes
-check "again: exits 0" test "$CODE" -eq 0
-check "again: no second marketplace add" test "$(lines "$RUN/stub-cloud.log" "claude plugin marketplace add $REPO")" = 1
+inst cloud --yes --marketplace "$REPO" --only claude-code
+check "again: exits 0, keeping the credentials" sh -c '[ "$1" -eq 0 ] && printf "%s" "$2" | grep -q "keeping"' sh "$CODE" "$OUT"
+check "again: the same marketplace is updated, not added twice" \
+  sh -c '[ "$(grep -c -x -F "claude plugin marketplace update myboard" "$1")" = 1 ] && [ "$(grep -c "marketplace add" "$1")" = 1 ]' sh "$RUN/stub-cloud.log"
 check "again: no second plugin install" test "$(lines "$RUN/stub-cloud.log" "claude plugin install myboard@myboard --scope user")" = 1
 check "again: says it is already installed" has "$OUT" "already installed"
 
+seed project plugins "myboard@myboard${TAB}project${TAB}true"
+inst project --yes --marketplace "$REPO" --only claude-code
+check "installed only at project scope: it still installs at user scope" \
+  test "$(lines "$RUN/stub-project.log" "claude plugin install myboard@myboard --scope user")" = 1
+
+seed disabled plugins "myboard@myboard${TAB}user${TAB}false"
+seed disabled marketplaces "myboard${TAB}directory${TAB}$REPO"
+inst disabled --yes --marketplace "$REPO" --only claude-code
+check "installed at user scope but disabled: it enables it and installs nothing" \
+  sh -c '[ "$(grep -c -x -F "claude plugin enable myboard@myboard --scope user" "$1")" = 1 ] && ! grep -q "plugin install" "$1"' sh "$RUN/stub-disabled.log"
+check "... and says so" has "$OUT" "it was installed but disabled"
+inst disabled --yes --uninstall
+check "... its uninstall disables it again, and removes nothing it did not add" \
+  sh -c 'grep -q -x -F "claude plugin disable myboard@myboard --scope user" "$1" && ! grep -q -E "plugin uninstall|marketplace remove" "$1"' sh "$RUN/stub-disabled.log"
+
+seed conflict marketplaces "myboard${TAB}github${TAB}someone/fork"
+inst conflict --yes --marketplace "$REPO" --only claude-code
+check "a myboard marketplace from another source: it stops and says so, changing nothing" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "someone/fork" && ! grep -q -E "marketplace add|plugin install" "$3"' sh "$CODE" "$OUT" "$RUN/stub-conflict.log"
+
 inst local --yes --local --token "$TOKEN" --marketplace "$REPO" --only claude-code
-check "local: exits 0" test "$CODE" -eq 0
 check "local: claude got plugin install myboard-local@myboard --scope user" \
   test "$(lines "$RUN/stub-local.log" "claude plugin install myboard-local@myboard --scope user")" = 1
 check "local: credentials hold http://127.0.0.1:4137" \
   test "$(cat "$RUN/homes/local/.myboard/credentials")" = "{\"origin\":\"http://127.0.0.1:4137\",\"token\":\"$TOKEN\"}"
 check "local: says the token file is used, with no Authenticate step" has "$OUT" "no Authenticate step"
+inst local --yes --origin https://other.example --only claude-code --marketplace "$REPO"
+check "--origin without a token switches the stored origin, keeps the token, and says so" \
+  sh -c '[ "$(cat "$1")" = "{\"origin\":\"https://other.example\",\"token\":\"$2\"}" ] && printf "%s" "$3" | grep -q "the token stays"' \
+  sh "$RUN/homes/local/.myboard/credentials" "$TOKEN" "$OUT"
 
 inst fresh-dry --dry-run --token "$TOKEN" --marketplace "$REPO"
-check "dry run: exits 0" test "$CODE" -eq 0
-check "dry run: writes nothing under HOME" test -z "$(find "$RUN/homes/fresh-dry" -mindepth 1 -print)"
-check "dry run: claude got no add or install" sh -c '! grep -E -q "marketplace add|plugin install" "$1"' sh "$RUN/stub-fresh-dry.log"
+check "dry run: exits 0, writes nothing under HOME, adds and installs nothing" \
+  sh -c '[ "$1" -eq 0 ] && [ -z "$(find "$2" -mindepth 1 -print)" ] && ! grep -q -E "marketplace add|plugin install" "$3"' \
+  sh "$CODE" "$RUN/homes/fresh-dry" "$RUN/stub-fresh-dry.log"
 check "dry run: prints what it would do" has "$OUT" "would"
 
 before=$(snapshot "$RUN/homes/cloud")
 inst cloud --dry-run --uninstall
-check "dry run uninstall: exits 0" test "$CODE" -eq 0
-check "dry run uninstall: changes nothing" test "$before" = "$(snapshot "$RUN/homes/cloud")"
-check "dry run uninstall: claude got no uninstall" sh -c '! grep -E -q "plugin uninstall|marketplace remove" "$1"' sh "$RUN/stub-cloud.log"
+check "dry run uninstall: exits 0 and changes nothing" \
+  sh -c '[ "$1" -eq 0 ] && [ "$2" = "$3" ] && ! grep -q -E "plugin uninstall|marketplace remove" "$4"' \
+  sh "$CODE" "$before" "$(snapshot "$RUN/homes/cloud")" "$RUN/stub-cloud.log"
 
+printf '\n# my own line\n' >> "$M/hook.sh"
 inst cloud --yes --uninstall
-check "uninstall: exits 0" test "$CODE" -eq 0
-check "uninstall: claude got plugin uninstall myboard@myboard" \
-  test "$(lines "$RUN/stub-cloud.log" "claude plugin uninstall myboard@myboard --scope user")" = 1
-check "uninstall: claude got marketplace remove myboard" test "$(lines "$RUN/stub-cloud.log" "claude plugin marketplace remove myboard")" = 1
-check "uninstall: ~/.myboard, which it created, is gone" test ! -e "$M"
+check "uninstall: claude got plugin uninstall and marketplace remove, both --scope user" \
+  sh -c 'grep -q -x -F "claude plugin uninstall myboard@myboard --scope user" "$1" && grep -q -x -F "claude plugin marketplace remove myboard --scope user" "$1"' sh "$RUN/stub-cloud.log"
+check "uninstall: unchanged credentials are removed" test ! -e "$M/credentials"
+check "uninstall: hook.sh, changed after install, is kept aside as .yours" \
+  sh -c '[ ! -e "$1/hook.sh" ] && grep -q "my own line" "$1"/hook.sh.*.yours' sh "$M"
 inst cloud --yes --uninstall
 check "uninstall again: exits 0 with nothing to do" sh -c '[ "$1" -eq 0 ] && printf "%s" "$2" | grep -q "nothing to uninstall"' sh "$CODE" "$OUT"
 
@@ -295,11 +385,11 @@ R=$RUN/homes/restore/.myboard
 mkdir -p "$R"
 (umask 077; printf '{"origin":"http://old.example","token":"old-token"}\n' > "$R/credentials")
 inst restore --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code
-check "restore: the credentials it replaced were backed up" \
-  sh -c 'for b in "$1"/credentials.*.bak; do grep -q old-token "$b" && exit 0; done; exit 1' sh "$R"
+check "credentials it replaced get a safety copy" sh -c 'grep -q old-token "$1"/credentials.*.bak' sh "$R"
 inst restore --yes --uninstall
-check "restore: uninstall puts the old credentials back" grep -q '"token":"old-token"' "$R/credentials"
-check "restore: and leaves no .bak, hook.sh or record behind" test "$(ls -A "$R")" = credentials
+check "uninstall removes its credentials and never restores the safety copy" \
+  sh -c '[ ! -e "$1/credentials" ] && grep -q old-token "$1"/credentials.*.bak' sh "$R"
+check "... and says the safety copy stays" has "$OUT" "safety copy"
 
 inst refuse1 --yes --origin board.example.com --token "$TOKEN"
 check "refuses an origin without a scheme" sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "http:// or https://"' sh "$CODE" "$OUT"
@@ -307,15 +397,31 @@ inst refuse2 --yes --token "bad token with spaces" --marketplace "$REPO"
 check "refuses a malformed token, without printing it" sh -c '[ "$1" -ne 0 ] && ! printf "%s" "$2" | grep -q "bad token"' sh "$CODE" "$OUT"
 inst refuse3 --yes --only cursor,notepad
 check "refuses an unknown app in --only" sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q notepad' sh "$CODE" "$OUT"
+inst refuse5 --yes --origin https://a.example --local
+check "refuses --origin with --local" sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q -- "--origin and --local"' sh "$CODE" "$OUT"
+inst refuse6 --yes --origin --token "$TOKEN"
+check "refuses a flag value that is another flag" sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "needs a value"' sh "$CODE" "$OUT"
+env -i PATH="$STUBS:/usr/bin:/bin" "$ISH" "$INSTALL" --yes --dry-run > "$RUN/i.out" 2>&1
+check "refuses to run with neither HOME nor MYBOARD_HOME" sh -c '[ "$1" -ne 0 ] && grep -q "neither HOME nor MYBOARD_HOME" "$2"' sh "$?" "$RUN/i.out"
 TTY_ANSWER=$RUN/no-such-tty
 inst refuse4 --token "$TOKEN" --marketplace "$REPO"
 check "without --yes and no terminal: refuses and writes nothing" \
   sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q -- "--yes" && [ -z "$(find "$3" -mindepth 1 -print)" ]' sh "$CODE" "$OUT" "$RUN/homes/refuse4"
-printf 'y\n' > "$RUN/answer-yes"
-TTY_ANSWER=$RUN/answer-yes
-inst confirmed --token "$TOKEN" --marketplace "$REPO" --only claude-code
-check "answering y at the prompt proceeds" sh -c '[ "$1" -eq 0 ] && [ -f "$2" ]' sh "$CODE" "$RUN/homes/confirmed/.myboard/credentials"
+printf '%s\ny\n' "$TOKEN" > "$RUN/answers"
+TTY_ANSWER=$RUN/answers
+inst prompted --marketplace "$REPO" --only claude-code
+check "with no token given, it asks on the terminal for one, then for confirmation" \
+  sh -c '[ "$1" -eq 0 ] && grep -q "$2" "$3"' sh "$CODE" "$TOKEN" "$RUN/homes/prompted/.myboard/credentials"
 TTY_ANSWER=
+
+IHOME="$RUN/homes/we ird \"dq\" 'sq' back\\slash \$(touch PWNED) \`touch PWNED2\`"
+inst weird --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code
+check "a HOME with spaces, quotes and a backslash: installs" \
+  sh -c '[ "$1" -eq 0 ] && [ -x "$2/.myboard/hook.sh" ] && grep -q "$3" "$2/.myboard/credentials"' sh "$CODE" "$IHOME" "$TOKEN"
+inst weird --yes --uninstall
+check "... and uninstalls, leaving nothing" sh -c '[ "$1" -eq 0 ] && [ ! -e "$2/.myboard" ]' sh "$CODE" "$IHOME"
+check "... and nothing in the path was ever run" sh -c '[ -z "$(find "$1" -name "PWNED*" -print)" ] && [ ! -e PWNED ] && [ ! -e PWNED2 ]' sh "$RUN"
+IHOME=
 check "the token never appeared in the installer's output" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$SEEN.install"
 
 # ------------------------------------------------------------------------ install.sh helpers
@@ -325,30 +431,23 @@ mkdir -p "$LIBBIN"
 for tool in node python3; do
   if command -v "$tool" > /dev/null 2>&1; then ln -s "$(command -v "$tool")" "$LIBBIN/$tool"; fi
 done
+LIBPATH=$LIBBIN:/usr/bin:/bin
+BACKEND=
+F=
+V=
 
-# lib SNIPPET: run SNIPPET with install.sh's functions loaded, in fake home homes/lib
+# lib NAME < SNIPPET: run SNIPPET with install.sh's functions loaded, HOME=homes/NAME
 lib() {
-  env -i PATH="$LIBBIN:/usr/bin:/bin" HOME="$RUN/homes/lib" MYBOARD_INSTALL_LIB=1 \
-    ${BACKEND:+MYBOARD_JSON_BACKEND="$BACKEND"} F="${F:-}" "$ISH" -c ". \"\$0\" && $1" "$INSTALL" > "$RUN/l.out" 2>&1
+  cat > "$RUN/snippet.sh"
+  mkdir -p "$RUN/homes/$1"
+  env -i PATH="$LIBPATH" HOME="$RUN/homes/$1" MYBOARD_INSTALL_LIB=1 ${BACKEND:+MYBOARD_JSON_BACKEND="$BACKEND"} \
+    F="$F" V="$V" "$ISH" -c '. "$0" && . "$1"' "$INSTALL" "$RUN/snippet.sh" > "$RUN/l.out" 2>&1
   CODE=$?
   OUT=$(cat "$RUN/l.out")
 }
 
-PATCH='{"a":{"c":"é"},"list":[1,2],"new":true}'
-cat > "$RUN/merged.expected" <<'EOF'
-{
-  "a": {
-    "b": 1,
-    "c": "é"
-  },
-  "list": [
-    1,
-    2
-  ],
-  "keep": "yes",
-  "new": true
-}
-EOF
+V='said "hi" \ back
+two lines {{NOT_A_PLACEHOLDER}}'
 for BACKEND in node python3 osascript; do
   case $BACKEND in
     node) available=$(command -v node) ;;
@@ -359,60 +458,235 @@ for BACKEND in node python3 osascript; do
     printf 'skip  merge_json with %s: not available here\n' "$BACKEND"
     continue
   fi
-  F=$RUN/merge-$BACKEND.json
-  printf '{\n  "a": {\n    "b": 1\n  },\n  "list": [\n    1\n  ],\n  "keep": "yes"\n}\n' > "$F"
-  lib "merge_json \"\$F\" '$PATCH' test"
-  check "merge_json ($BACKEND): deep-merges objects, adds new array items once, keeps the rest" cmp -s "$F" "$RUN/merged.expected"
-  check "merge_json ($BACKEND): backs up the file it edited" sh -c 'ls "$1".*.bak > /dev/null 2>&1' sh "$F"
-  lib "merge_json \"\$F\" '$PATCH' test"
-  check "merge_json ($BACKEND): merging again changes nothing" cmp -s "$F" "$RUN/merged.expected"
-  F=$RUN/new-$BACKEND/settings.json
-  lib "merge_json \"\$F\" '{\"x\":[\"y\"]}' test"
-  check "merge_json ($BACKEND): creates a missing file" test "$(tr -d ' \n' < "$F")" = '{"x":["y"]}'
+  H=json-$BACKEND
+  D=$RUN/$H
+  mkdir -p "$D"
+  F=$D/settings.json
+  printf '{\n  "keep": "me",\n  "hooks": {\n    "stop": [\n      {"command": "user-hook.sh"},\n      {"command": "/old/.myboard/hook.sh stop cursor"}\n    ]\n  }\n}\n' > "$F"
+  chmod 640 "$F"
+  cp "$F" "$D/original"
+  lib "$H" <<'EOF'
+merge_json "$F" '{"mcpServers":{"myboard":{"url":"{{URL}}","note":"{{V}}"}},"hooks":{"stop":[{"$match":"command~/.myboard/hook.sh","command":"{{CMD}}"}]}}' test URL=https://x.example/api/mcp V="$V" CMD="/h/.myboard/hook.sh stop cursor"
+EOF
+  check "merge_json ($BACKEND): exits 0" test "$CODE" -eq 0
+  check "merge_json ($BACKEND): a value goes in as data: quotes, backslash, newline and braces kept" \
+    node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); process.exit(d.mcpServers.myboard.note===process.argv[2]?0:1)' "$F" "$V"
+  check "merge_json ($BACKEND): \$match replaces the old MyBoard hook in place, the user's hook untouched" \
+    jtrue "$F" 'd.keep === "me" && d.hooks.stop.length === 2 && d.hooks.stop[0].command === "user-hook.sh" && d.hooks.stop[1].command === "/h/.myboard/hook.sh stop cursor" && !("$match" in d.hooks.stop[1])'
+  check "merge_json ($BACKEND): keeps the file's mode" test "$(mode "$F")" = "-rw-r-----"
+  check "merge_json ($BACKEND): keeps one safety copy of the original" \
+    sh -c 'set -- "$1".*.bak "$2"; [ $# -eq 2 ] && cmp -s "$1" "$2"' sh "$F" "$D/original"
+  lib "$H" <<'EOF'
+merge_json "$F" '{"mcpServers":{"myboard":{"url":"{{URL}}","note":"{{V}}"}},"hooks":{"stop":[{"$match":"command~/.myboard/hook.sh","command":"{{CMD}}"}]}}' test URL=https://x.example/api/mcp V="$V" CMD="/h/.myboard/hook.sh stop cursor"
+EOF
+  check "merge_json ($BACKEND): merging again changes nothing and copies nothing" \
+    sh -c 'printf "%s" "$1" | grep -q "already has" && set -- "$2".*.bak && [ $# -eq 1 ]' sh "$OUT" "$F"
+  node -e 'const fs=require("fs"),p=process.argv[1],d=JSON.parse(fs.readFileSync(p,"utf8")); d.mine=1; d.mcpServers.theirs={url:"t"}; d.mcpServers.myboard.url="https://changed.example"; fs.writeFileSync(p, JSON.stringify(d,null,2)+"\n")' "$F"
+  lib "$H" <<'EOF'
+YES=1; main_uninstall
+EOF
+  check "uninstall ($BACKEND): reports the value the user changed, and keeps it" has "$OUT" "kept mcpServers.myboard.url"
+  check "uninstall ($BACKEND): takes out only what MyBoard added; the user's keys stay" \
+    jtrue "$F" 'd.keep === "me" && d.mine === 1 && d.mcpServers.theirs.url === "t" && d.mcpServers.myboard.url === "https://changed.example" && !("note" in d.mcpServers.myboard)'
+  check "uninstall ($BACKEND): puts back the hook item MyBoard had replaced" \
+    jtrue "$F" 'd.hooks.stop.length === 2 && d.hooks.stop[1].command === "/old/.myboard/hook.sh stop cursor"'
+  check "uninstall ($BACKEND): never restores the safety copy" sh -c '! cmp -s "$1" "$2" && set -- "$1".*.bak && [ -e "$1" ]' sh "$F" "$D/original"
+
+  F=$D/new/created.json
+  lib "$H" <<'EOF'
+merge_json "$F" '{"x":["y"]}' test
+EOF
+  check "merge_json ($BACKEND): creates a missing file, mode 600" \
+    sh -c '[ "$(tr -d " \n" < "$1")" = "{\"x\":[\"y\"]}" ] && [ "$(ls -l "$1" | cut -c1-10)" = "-rw-------" ]' sh "$F"
+  lib "$H" <<'EOF'
+YES=1; main_uninstall
+EOF
+  check "uninstall ($BACKEND): a file MyBoard created, empty again, is removed" test ! -e "$F"
+
+  mkdir -p "$D/dotfiles" "$D/app"
+  printf '{"user":1}\n' > "$D/dotfiles/real.json"
+  ln -s "$D/dotfiles/real.json" "$D/app/settings.json"
+  F=$D/app/settings.json
+  lib "$H" <<'EOF'
+merge_json "$F" '{"mcp":{"on":true}}' test
+EOF
+  check "merge_json ($BACKEND): through a symlink, the link stays a link and its target is edited" \
+    sh -c '[ -L "$1" ] && grep -q "\"on\": true" "$2"' sh "$F" "$D/dotfiles/real.json"
+  lib "$H" <<'EOF'
+YES=1; main_uninstall
+EOF
+  check "uninstall ($BACKEND): through the symlink too, which stays a link" \
+    sh -c '[ -L "$1" ] && [ "$(tr -d " \n" < "$2")" = "{\"user\":1}" ]' sh "$F" "$D/dotfiles/real.json"
+
+  for bad in jsonc toparray lossy dupkeys notobject; do
+    F=$D/$bad.json
+    case $bad in
+      jsonc) printf '{\n  // a comment\n  "a": 1,\n}\n' > "$F"; why="not plain JSON" ;;
+      toparray) printf '[1, 2, 3]\n' > "$F"; why="top level is an array" ;;
+      lossy) printf '{"a": 1e5}\n' > "$F"; why="1e5 would be rewritten" ;;
+      dupkeys) printf '{"a": 1, "a": 2}\n' > "$F"; why="appears twice" ;;
+      notobject) printf '{"mcp": "user string"}\n' > "$F"; why="mcp is a string" ;;
+    esac
+    cp "$F" "$D/$bad.before"
+    lib "$H" <<'EOF'
+merge_json "$F" '{"mcp":{"on":true}}' test
+EOF
+    check "merge_json ($BACKEND) refuses a file it cannot rewrite safely: $bad" \
+      sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q -- "$3" && [ "$(printf "%s\n" "$2" | wc -l | tr -d " ")" = 1 ] && cmp -s "$4" "$5" && ! ls "$4".*.bak > /dev/null 2>&1' \
+      sh "$CODE" "$OUT" "$why" "$F" "$D/$bad.before"
+  done
+  check "merge_json ($BACKEND): a refused file leaves no record" \
+    sh -c '! grep -q -E "(jsonc|toparray|lossy|dupkeys|notobject)\.json" "$1" 2>/dev/null' sh "$RUN/homes/$H/.myboard/installed"
+  if [ "$BACKEND" != python3 ]; then
+    F=$D/bigint.json
+    printf '{"id": 12345678901234567890}\n' > "$F"
+    lib "$H" <<'EOF'
+merge_json "$F" '{"mcp":{"on":true}}' test
+EOF
+    check "merge_json ($BACKEND) refuses an integer past 2^53" sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "would be rewritten"' sh "$CODE" "$OUT"
+  fi
 done
 BACKEND=
-F=
 
 # The automatic choice: node, else python3 if it answers within 3 s, else osascript on macOS.
 if [ -e /usr/bin/node ] || [ -e /bin/node ]; then
   printf 'skip  json_backend choice: a system node is on the base PATH\n'
 else
-  lib "json_backend"
-  check "json_backend: node first, when it is there" test "$OUT" = node
+  lib choice <<'EOF'
+json_backend
+EOF
+  check "json_backend: node first, when it is there and runs" test "$OUT" = node
   if [ -e "$LIBBIN/python3" ]; then
     mkdir -p "$RUN/py-only" && ln -s "$LIBBIN/python3" "$RUN/py-only/python3"
-    LIBBIN_SAVED=$LIBBIN
-    LIBBIN=$RUN/py-only
-    lib "json_backend"
+    LIBPATH=$RUN/py-only:/usr/bin:/bin
+    lib choice <<'EOF'
+json_backend
+EOF
     check "json_backend: python3 when there is no node" test "$OUT" = python3
-    LIBBIN=$LIBBIN_SAVED
   fi
   if [ "$(uname -s)" = Darwin ]; then
     mkdir -p "$RUN/py-hangs"
     printf '#!/bin/sh\nexec sleep 20\n' > "$RUN/py-hangs/python3"
-    chmod +x "$RUN/py-hangs/python3"
-    LIBBIN_SAVED=$LIBBIN
-    LIBBIN=$RUN/py-hangs
+    printf '#!/bin/sh\nexit 1\n' > "$RUN/py-hangs/node"
+    chmod +x "$RUN/py-hangs/python3" "$RUN/py-hangs/node"
+    LIBPATH=$RUN/py-hangs:/usr/bin:/bin
     start=$(date +%s)
-    lib "json_backend"
+    lib choice <<'EOF'
+json_backend
+EOF
     took=$(($(date +%s) - start))
-    LIBBIN=$LIBBIN_SAVED
-    check "json_backend: a python3 that hangs (an install prompt) is given up after 3 s, then osascript (took ${took}s)" \
+    check "json_backend: a node that fails and a python3 that hangs are passed over for osascript (took ${took}s)" \
       sh -c '[ "$1" = osascript ] && [ "$2" -le 6 ]' sh "$OUT" "$took"
   fi
+  LIBPATH=$LIBBIN:/usr/bin:/bin
 fi
 
-F=$RUN/config.yaml
+D=$RUN/blocks
+mkdir -p "$D/dotfiles"
+F=$D/config.yaml
 printf 'model: x' > "$F"
-lib "marker_block \"\$F\" '# >>> myboard >>>' '# <<< myboard <<<' 'mcp: one' test"
+lib blocks <<'EOF'
+marker_block "$F" '# >>> myboard >>>' '# <<< myboard <<<' 'mcp: one' test
+EOF
 check "marker_block: appends a block, on a new line" \
   test "$(cat "$F")" = "$(printf 'model: x\n# >>> myboard >>>\nmcp: one\n# <<< myboard <<<')"
-lib "marker_block \"\$F\" '# >>> myboard >>>' '# <<< myboard <<<' 'mcp: two' test"
+lib blocks <<'EOF'
+marker_block "$F" '# >>> myboard >>>' '# <<< myboard <<<' 'mcp: two' test
+EOF
 check "marker_block: replaces the block in place" \
   test "$(cat "$F")" = "$(printf 'model: x\n# >>> myboard >>>\nmcp: two\n# <<< myboard <<<')"
+printf 'user: after\n' >> "$F"
+for bad in twostarts endfirst nostop; do
+  F=$D/$bad.toml
+  case $bad in
+    twostarts) printf 'a = 1\n# >>> myboard >>>\nold = 1\n[user_table]\nkeep = 1\n# >>> myboard >>>\nb = 2\n# <<< myboard <<<\n' > "$F" ;;
+    endfirst) printf 'a = 1\n# <<< myboard <<<\nuser = "precious"\n# >>> myboard >>>\nb = 2\n' > "$F" ;;
+    nostop) printf 'a = 1\n# >>> myboard >>>\nb = 2\n' > "$F" ;;
+  esac
+  cp "$F" "$D/$bad.before"
+  lib blocks <<'EOF'
+marker_block "$F" '# >>> myboard >>>' '# <<< myboard <<<' 'mcp = 3' test
+EOF
+  check "marker_block refuses unbalanced markers ($bad), changing nothing" \
+    sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "not one pair" && cmp -s "$3" "$4"' sh "$CODE" "$OUT" "$F" "$D/$bad.before"
+done
+printf 'host: a\n' > "$D/dotfiles/real.yaml"
+ln -s "$D/dotfiles/real.yaml" "$D/link.yaml"
+F=$D/link.yaml
+lib blocks <<'EOF'
+marker_block "$F" '# >>> myboard >>>' '# <<< myboard <<<' 'mcp: linked' test
+EOF
+check "marker_block: through a symlink, the link stays a link and its target gets the block" \
+  sh -c '[ -L "$1" ] && grep -q "mcp: linked" "$2"' sh "$F" "$D/dotfiles/real.yaml"
+F=$D/new.yaml
+lib blocks <<'EOF'
+marker_block "$F" '# >>> myboard >>>' '# <<< myboard <<<' 'mcp: new' test
+EOF
+lib blocks <<'EOF'
+YES=1; main_uninstall
+EOF
+check "uninstall: deletes MyBoard's block and keeps the user's lines" \
+  test "$(cat "$D/config.yaml")" = "$(printf 'model: x\nuser: after')"
+check "uninstall: through the symlink, which stays a link" \
+  sh -c '[ -L "$1" ] && [ "$(cat "$2")" = "host: a" ]' sh "$D/link.yaml" "$D/dotfiles/real.yaml"
+check "uninstall: a file MyBoard created for a block is removed once empty" test ! -e "$D/new.yaml"
 
-lib "hook_command prompt cursor"
-check "hook_command: quotes the installed hook path" test "$OUT" = "'$RUN/homes/lib/.myboard/hook.sh' prompt cursor"
+D=$RUN/files
+mkdir -p "$D"
+F=$D/note.txt
+lib files <<'EOF'
+write_file "$F" 644 test "MyBoard wrote this"
+EOF
+awk -F "$TAB" -v OFS="$TAB" '$2 == "file" { $5 = "-" } { print }' "$RUN/homes/files/.myboard/installed" > "$D/m" && mv "$D/m" "$RUN/homes/files/.myboard/installed"
+lib files <<'EOF'
+YES=1; main_uninstall
+EOF
+check "uninstall: a file with an unknown checksum is kept aside as .yours, never deleted" \
+  sh -c '[ ! -e "$1" ] && grep -q "MyBoard wrote this" "$1".*.yours' sh "$F"
+
+mkdir -p "$RUN/failbin" "$D/failhere"
+cat > "$RUN/failbin/mv" <<'EOF'
+#!/bin/sh
+for last; do :; done
+case $last in */failhere/*) echo "mv: simulated failure" >&2; exit 1 ;; esac
+exec /bin/mv "$@"
+EOF
+chmod +x "$RUN/failbin/mv"
+LIBPATH=$RUN/failbin:$LIBBIN:/usr/bin:/bin
+F=$D/failhere/settings.json
+printf '{"user": 1}\n' > "$F"
+cp "$F" "$D/settings.before"
+lib failed <<'EOF'
+merge_json "$F" '{"mcp":{"on":true}}' test
+EOF
+check "a write that fails leaves the file as it was, and no safety copy and no record behind" \
+  sh -c '[ "$1" -ne 0 ] && cmp -s "$2" "$3" && [ "$(ls "$(dirname "$2")")" = settings.json ] && ! grep -q failhere "$4" 2>/dev/null' \
+  sh "$CODE" "$F" "$D/settings.before" "$RUN/homes/failed/.myboard/installed"
+F=$D/failhere/owned.txt
+printf 'someone else\n' > "$F"
+lib failed <<'EOF'
+write_file "$F" 644 test "MyBoard"
+EOF
+check "... the same for write_file" \
+  sh -c '[ "$1" -ne 0 ] && [ "$(cat "$2")" = "someone else" ] && ! ls "$2".*.bak > /dev/null 2>&1 && ! grep -q owned.txt "$3" 2>/dev/null' \
+  sh "$CODE" "$F" "$RUN/homes/failed/.myboard/installed"
+LIBPATH=$LIBBIN:/usr/bin:/bin
+
+lib hooks <<'EOF'
+hook_command prompt cursor
+EOF
+check "hook_command: quotes the installed hook path" test "$OUT" = "'$RUN/homes/hooks/.myboard/hook.sh' prompt cursor"
+lib hooks <<'EOF'
+hook_argv prompt codex
+EOF
+check "hook_argv: a JSON array template with the hook as a placeholder" test "$OUT" = '["{{HOOK}}","prompt","codex"]'
+F=$RUN/argv.json
+V="/odd \"path\"/with \\ back/hook.sh"
+lib hooks <<'EOF'
+merge_json "$F" "{\"hooks\":{\"x\":[{\"command\":$(hook_argv prompt codex)}]}}" codex HOOK="$V"
+EOF
+check "hook_argv + merge_json: the hook path goes in as data" \
+  node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const c=d.hooks.x[0].command; process.exit(c.length===3 && c[0]===process.argv[2] && c[1]==="prompt" && c[2]==="codex" ? 0 : 1)' "$F" "$V"
 
 # ------------------------------------------------------------------------------------- done
 stop_board

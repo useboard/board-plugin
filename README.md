@@ -58,16 +58,37 @@ it how.
 installs the hook client `~/.myboard/hook.sh`, then connects every app it detects. Today that
 means Claude Code; the other apps are detected and reported as coming.
 
+The board serves it, so one line does it all:
+
 ```bash
-sh install.sh --token <token>               # the cloud board
-sh install.sh --local --token <token>       # the board in the MyBoard Mac app
-sh install.sh --dry-run                     # print every step, change nothing
-sh install.sh --uninstall                   # take back what it added, restoring files it edited
+curl -fsSL https://board.founds.dev/install | sh -s -- --token-file ~/myboard-token
 ```
 
-`sh install.sh --help` lists the rest: `--origin`, `--only`, `--marketplace` and `--yes`. It
-records what it adds in `~/.myboard/installed`, backs up any file before it edits it, and needs no
-`jq`: it edits JSON with node, python3 or, on macOS, osascript.
+From a copy of this repo:
+
+```bash
+sh install.sh --token-file <file>           # the cloud board, token read from <file>
+sh install.sh --local --token-file <file>   # the board in the MyBoard Mac app
+sh install.sh                               # on a terminal: asks for the token, without echoing it
+sh install.sh --dry-run                     # print every step, change nothing
+sh install.sh --uninstall                   # take back exactly what it added
+```
+
+`--token <token>` works too, but the token then lands in your shell history and shows in `ps`
+while the installer runs: prefer `--token-file` or the prompt. `sh install.sh --help` lists the
+rest: `--origin`, `--only`, `--marketplace` and `--yes`. It edits JSON with node, python3 or, on
+macOS, osascript, and needs no `jq`.
+
+What it adds is recorded in `~/.myboard/installed`, and `--uninstall` takes back exactly that:
+- in a JSON file, the keys and array items it added, unless you changed them since (those stay,
+  and it says so); a value it replaced gets the old one back;
+- in a YAML, TOML or Markdown file, the block between its marker lines;
+- a file it wrote whole is deleted if unchanged, else kept aside as `<file>.<time>.yours`.
+
+Before its first edit of a file you had, it keeps a safety copy, `<file>.<time>.bak`. It never
+restores one by itself and never deletes one: they are yours to restore or remove. A file it
+cannot rewrite without losing something (comments, duplicate keys, numbers that would be
+rewritten, markers that are not one pair) is refused and left as it is.
 
 `hook.sh <event> <client>` is how apps whose hooks run a command reach the board. It reads the
 hook's JSON on stdin, posts it to `<origin>/api/agents/hook`, prints the board's answer (or `{}`),
@@ -81,7 +102,8 @@ and always exits 0, so a board that is down never breaks the app.
 | `plugins/myboard-local/` | The Mac app plugin. `.mcp.json` points at `http://127.0.0.1:4137/api/mcp`; `scripts/token.sh` supplies the token. |
 | `shared/skills/myboard/` | The skill. `build` copies it into each plugin. |
 | `shared/hook.sh` | The hook client for apps whose hooks run a command. |
-| `installer/install.src.sh` | The installer's source. `build` renders it into `install.sh`, with `hook.sh`, the skill and the origin inside. |
+| `installer/install.src.sh` | The installer's source. `build` renders it into `install.sh`, with `hook.sh`, the skill, the JSON editor and the origin inside. |
+| `installer/json/` | The JSON editor `install.sh` uses: `core.js` (with `node.js` or `jxa.js` for osascript) and the same in `engine.py`. |
 | `install.sh` | The installer, one self-contained file. Generated: edit its source, not it. |
 | `test/install-test.sh` | Tests for `hook.sh` and `install.sh`: a fake HOME, stub apps, a stub board. |
 | `ORIGIN` | The board origin, stamped into `plugins/myboard/`, `install.sh`, the skill and this README. |
