@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Build the plugins.
 //
-//   1. Each plugin's skills/ is deleted and copied afresh from shared/skills/, so no stale skill
-//      survives. The copies are committed, because a marketplace installs straight from the repo.
+//   1. Each plugin's skills/ (plugins/* and codex/*) is deleted and copied afresh from
+//      shared/skills/, so no stale skill survives. The copies are committed, because a
+//      marketplace installs straight from the repo.
 //   2. plugins/myboard/ is zipped to dist/myboard.zip with the system `zip`, its files at the
 //      root of the archive. The zip is reproducible: it is made from a staging copy in which every
 //      entry has the same fixed time and a normalised mode, entries go in sorted order, and
@@ -35,11 +36,13 @@ const subdirs = (dir) =>
     .map((d) => d.name)
     .sort()
 
-for (const plugin of subdirs(plugins)) {
-  const skills = join(plugins, plugin, 'skills')
-  rmSync(skills, { recursive: true, force: true })
-  cpSync(sharedSkills, skills, { recursive: true, filter: notDsStore })
-  console.log(`skills shared/skills/ -> plugins/${plugin}/skills/`)
+for (const [kind, root] of [['plugins', plugins], ['codex', join(repo, 'codex')]]) {
+  for (const plugin of subdirs(root)) {
+    const skills = join(root, plugin, 'skills')
+    rmSync(skills, { recursive: true, force: true })
+    cpSync(sharedSkills, skills, { recursive: true, filter: notDsStore })
+    console.log(`skills shared/skills/ -> ${kind}/${plugin}/skills/`)
+  }
 }
 
 /** Every directory (ending in /) and file under `root`, relative to it, in sorted order. */

@@ -14,12 +14,20 @@
 //      install.sh is current: what build.mjs would render from its sources now
 //   7. no plugin has a top-level bin/ (claude.ai chat and Cowork refuse such a plugin)
 //   8. `claude plugin validate` passes for each plugin and for the marketplace (60 s limit each)
+//   9. the Codex marketplace (.agents/plugins/marketplace.json) lists exactly codex/myboard and
+//      codex/myboard-local; each has a .codex-plugin/plugin.json of that name, the skill copies,
+//      and hooks that are exactly UserPromptSubmit -> board_capture and Stop -> board_stop,
+//      mcp_tool calls to the bare server name "myboard" (Codex does not use plugin:<p>:<s>) with
+//      client "codex" and a timeout; its .mcp.json points myboard at <ORIGIN>/api/mcp, or at
+//      http://127.0.0.1:4137/api/mcp with an http_headers_helper that is run here against a
+//      fake HOME and must print the bearer header for a plain token and {} for anything else
 //
 // The zip's reproducibility is checked by build.mjs, which builds it twice.
 // Usage: node scripts/validate.mjs
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { renderInstaller } from './render-installer.mjs'
@@ -204,6 +212,78 @@ for (const target of [...plugins.map((p) => join(pluginsDir, p)), repo]) {
   if (output) console.log(output.replace(/^/gm, '      '))
   if (run.status !== 0) problem(`claude plugin validate ${rel(target)} exited ${run.status}`)
   else ok(`claude plugin validate ${rel(target)}`)
+}
+
+// 9. Codex plugins
+const codexDir = join(repo, 'codex')
+const CODEX_PLUGINS = ['myboard', 'myboard-local']
+const CODEX_HOOKS = {
+  UserPromptSubmit: { tool: 'board_capture', input: { prompt: '${prompt}', session_id: '${session_id}', cwd: '${cwd}', client: 'codex' } },
+  Stop: { tool: 'board_stop', input: { session_id: '${session_id}', stop_hook_active: '${stop_hook_active}', client: 'codex' } },
+}
+const codexMarketPath = join(repo, '.agents', 'plugins', 'marketplace.json')
+const codexMarket = existsSync(codexMarketPath) ? readJson(codexMarketPath) : undefined
+if (!codexMarket) problem(`${rel(codexMarketPath)} is missing; Codex would read .claude-plugin/marketplace.json and install the Claude plugins`)
+else {
+  const listed = (codexMarket.plugins ?? []).map((p) => `${p?.name}=${typeof p?.source === 'string' ? p.source : p?.source?.path}`)
+  const want = CODEX_PLUGINS.map((name) => `${name}=./codex/${name}`)
+  if (codexMarket.name !== 'myboard') problem(`${rel(codexMarketPath)}: name is "${codexMarket.name}", must be "myboard"`)
+  else if (listed.sort().join() !== want.sort().join()) problem(`${rel(codexMarketPath)}: plugins are [${listed.join(', ')}], must be [${want.join(', ')}]`)
+  else ok(`${rel(codexMarketPath)} lists ${want.join(', ')}`)
+}
+const codexUrl = { myboard: `${origin}/api/mcp`, 'myboard-local': LOCAL_URL }
+for (const name of CODEX_PLUGINS) {
+  const dir = join(codexDir, name)
+  const at = problems.length
+  const manifest = existsSync(join(dir, '.codex-plugin', 'plugin.json')) ? readJson(join(dir, '.codex-plugin', 'plugin.json')) : undefined
+  if (!manifest) {
+    problem(`${rel(dir)} has no .codex-plugin/plugin.json`)
+    continue
+  }
+  if (manifest.name !== name) problem(`${rel(dir)}/.codex-plugin/plugin.json is named "${manifest.name}"`)
+  for (const field of ['skills', 'mcpServers', 'hooks']) {
+    const path = manifest[field]
+    if (typeof path !== 'string' || !path.startsWith('./')) problem(`${rel(dir)}/.codex-plugin/plugin.json: ${field} must be a "./" path`)
+    else if (!existsSync(join(dir, path))) problem(`${rel(dir)}/.codex-plugin/plugin.json: ${field} ${path} does not exist`)
+  }
+  const want = digest(join(sharedSkills, 'myboard'))
+  const have = digest(join(dir, 'skills', 'myboard'))
+  if ([...new Set([...want.keys(), ...have.keys()])].some((f) => want.get(f) !== have.get(f))) {
+    problem(`${rel(dir)}/skills/myboard differs from shared/skills/myboard; run node scripts/build.mjs`)
+  }
+  const hooks = typeof manifest.hooks === 'string' && existsSync(join(dir, manifest.hooks)) ? readJson(join(dir, manifest.hooks)) : undefined
+  const events = Object.keys(hooks?.hooks ?? {}).sort()
+  if (events.join() !== Object.keys(CODEX_HOOKS).sort().join()) problem(`${rel(dir)}: hook events are [${events.join(', ')}], must be [${Object.keys(CODEX_HOOKS).sort().join(', ')}]`)
+  for (const [event, spec] of Object.entries(CODEX_HOOKS)) {
+    const handlers = (hooks?.hooks?.[event] ?? []).flatMap((g) => g?.hooks ?? [])
+    const h = handlers[0]
+    if (handlers.length !== 1) problem(`${rel(dir)} ${event}: ${handlers.length} handlers, must be 1`)
+    else if (h.type !== 'mcp_tool' || h.server !== SERVER || h.tool !== spec.tool) {
+      problem(`${rel(dir)} ${event}: must be mcp_tool ${SERVER} ${spec.tool}, is ${h.type} ${h.server} ${h.tool}`)
+    } else if (JSON.stringify(h.input) !== JSON.stringify(spec.input)) problem(`${rel(dir)} ${event}: input is ${JSON.stringify(h.input)}, must be ${JSON.stringify(spec.input)}`)
+    else if (!(Number.isInteger(h.timeout) && h.timeout > 0 && h.timeout <= 30)) problem(`${rel(dir)} ${event}: needs a timeout of 1-30 s (Codex waits 600 s by default)`)
+  }
+  const server = existsSync(join(dir, '.mcp.json')) ? readJson(join(dir, '.mcp.json'))?.mcpServers?.[SERVER] : undefined
+  if (!server?.url) problem(`${rel(dir)}/.mcp.json must declare the "${SERVER}" server, with a url`)
+  else if (codexUrl[name] === LOCAL_URL && !isRepo) skip(`${rel(dir)}/.mcp.json: url ${server.url} not checked in a stamped copy`)
+  else if (server.url !== codexUrl[name]) problem(`${rel(dir)}/.mcp.json: url is ${server.url}, must be ${codexUrl[name]}`)
+  if (name === 'myboard' && server && Object.keys(server).join() !== 'url') problem(`${rel(dir)}/.mcp.json: the cloud server must hold only its url (OAuth via codex mcp login)`)
+  if (name === 'myboard-local' && server) {
+    const fake = mkdtempSync(join(tmpdir(), 'myboard-validate-'))
+    const helper = (credentials) => {
+      mkdirSync(join(fake, '.myboard'), { recursive: true })
+      writeFileSync(join(fake, '.myboard', 'credentials'), credentials)
+      // Codex runs the helper as sh -c with only HOME, PATH and a few locale variables.
+      return spawnSync('sh', ['-c', server.http_headers_helper ?? 'exit 1'], { encoding: 'utf8', env: { HOME: fake, PATH: '/usr/bin:/bin' } })
+    }
+    const good = helper('{"origin":"http://127.0.0.1:4137","token":"fb_a1.B2~c3+d4/e5=f6-"}\n')
+    const bad = helper('{"origin":"x","token":"fb_\\"evil"}\n')
+    rmSync(fake, { recursive: true, force: true })
+    if (good.status !== 0 || good.stdout !== '{"Authorization":"Bearer fb_a1.B2~c3+d4/e5=f6-"}') problem(`${rel(dir)}/.mcp.json: http_headers_helper printed ${JSON.stringify(good.stdout)} for a plain token`)
+    else if (bad.status !== 0 || bad.stdout !== '{}') problem(`${rel(dir)}/.mcp.json: http_headers_helper printed ${JSON.stringify(bad.stdout)} for a token with a quote, must print {}`)
+  }
+  if (existsSync(join(dir, 'bin'))) problem(`${rel(dir)}/bin exists`)
+  if (problems.length === at) ok(`${rel(dir)}: ${name}, hooks ${Object.keys(CODEX_HOOKS).join(' and ')} on ${SERVER}, server at ${server.url}`)
 }
 
 if (problems.length) {

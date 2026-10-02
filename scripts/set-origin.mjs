@@ -6,12 +6,14 @@
 //        [--local-origin <origin>]                      ...and point the copy's myboard-local at another board
 //
 // ORIGIN holds the origin currently stamped. Every occurrence of it in README.md, install.sh,
-// installer/**, plugins/myboard/**, shared/** and every plugin's skills/** (the copies of shared/,
-// so they cannot drift from it) is replaced with <origin>, and ORIGIN is updated to match. Stamping must undo byte for byte, so it
+// installer/**, plugins/myboard/**, codex/myboard/**, docs/**, shared/** and every plugin's
+// skills/** (the copies of shared/, so they cannot drift from it) is replaced with <origin>, and
+// ORIGIN is updated to match. Stamping must undo byte for byte, so it
 // refuses when <origin> already appears in those files for some other reason.
 //
-// myboard-local talks to the Mac app at 127.0.0.1:4137 and is never re-pointed in place. Only a
-// --out copy may point it elsewhere, with --local-origin (tests run a throwaway board on :4160).
+// myboard-local (plugins/ and codex/) talks to the Mac app at 127.0.0.1:4137 and is never
+// re-pointed in place. Only a --out copy may point it elsewhere, with --local-origin (tests run a
+// throwaway board on :4160).
 // Every change is worked out before anything is written. Rebuild dist/ afterwards.
 import {
   cpSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync,
@@ -22,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const USAGE = 'usage: node scripts/set-origin.mjs <origin> [--out <dir> [--local-origin <origin>]]'
 const NOT_COPIED = new Set(['.git', 'node_modules', 'dist', '.DS_Store'])
-const LOCAL_MCP = join('plugins', 'myboard-local', '.mcp.json')
+const LOCAL_MCPS = [join('plugins', 'myboard-local', '.mcp.json'), join('codex', 'myboard-local', '.mcp.json')]
 
 function fail(message) {
   console.error(`set-origin: ${message}`)
@@ -107,11 +109,15 @@ const stampedFiles = [
     join(repo, 'install.sh'),
     ...files(join(repo, 'installer')),
     ...files(join(repo, 'plugins', 'myboard')),
+    ...files(join(repo, 'codex', 'myboard')),
+    ...(existsSync(join(repo, 'docs')) ? files(join(repo, 'docs')) : []),
     ...files(join(repo, 'shared')),
-    ...readdirSync(join(repo, 'plugins'))
-      .map((plugin) => join(repo, 'plugins', plugin, 'skills'))
-      .filter((skills) => existsSync(skills))
-      .flatMap(files),
+    ...['plugins', 'codex'].flatMap((kind) =>
+      readdirSync(join(repo, kind))
+        .map((plugin) => join(repo, kind, plugin, 'skills'))
+        .filter((skills) => existsSync(skills))
+        .flatMap(files),
+    ),
   ]),
 ].sort()
 
@@ -132,13 +138,13 @@ if (next !== current) {
   writes.push(['ORIGIN', `${next}\n`, `${current} -> ${next}`])
 }
 
-if (localNext) {
-  const text = readFileSync(join(repo, LOCAL_MCP), 'utf8')
+for (const localMcp of localNext ? LOCAL_MCPS : []) {
+  const text = readFileSync(join(repo, localMcp), 'utf8')
   const url = JSON.parse(text).mcpServers?.myboard?.url
-  if (!url) fail(`${LOCAL_MCP} has no mcpServers.myboard.url`)
+  if (!url) fail(`${localMcp} has no mcpServers.myboard.url`)
   const localCurrent = new URL(url).origin
   if (localNext !== localCurrent) {
-    writes.push([LOCAL_MCP, text.split(localCurrent).join(localNext), `${localCurrent} -> ${localNext}`])
+    writes.push([localMcp, text.split(localCurrent).join(localNext), `${localCurrent} -> ${localNext}`])
   }
 }
 

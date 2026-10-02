@@ -1,0 +1,17 @@
+{
+  "name": "myboard",
+  "version": "0.1.0",
+  "description": "MyBoard for Codex: the board tools over MCP, the filing skill, and hooks that capture each request and bind the folder you work in to its project.",
+  "author": {
+    "name": "MyBoard"
+  },
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "MyBoard",
+    "shortDescription": "File every request to the project of the folder you work in.",
+    "developerName": "MyBoard",
+    "category": "Productivity"
+  }
+}

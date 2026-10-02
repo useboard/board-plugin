@@ -38,6 +38,29 @@ mkdir -p ~/.myboard
 
 To keep the file in another folder, set `MYBOARD_HOME` to that folder.
 
+### Codex
+
+Needs Codex 0.149.0 or later (`codex --version`; update with `npm i -g @openai/codex@latest`).
+
+```bash
+codex plugin marketplace add Founds-ai/myboard-plugin
+codex plugin add myboard@myboard
+codex mcp login myboard
+```
+
+Then start `codex` once and choose **Trust all and continue** at "Hooks need review" (or review
+them in `/hooks`). Codex runs no hook until you trust it, and `codex exec` never asks, so until
+then nothing is captured. The plugin carries the skill, the `myboard` MCP server and two hooks:
+`UserPromptSubmit` calls `board_capture` and `Stop` calls `board_stop`, both `mcp_tool` calls to
+the plugin's server, which Codex names plainly `myboard`.
+
+With the MyBoard Mac app, install `myboard-local@myboard` instead and skip the login: its server
+reads the token from `~/.myboard/credentials` (always that path: Codex gives the helper no
+`MYBOARD_HOME`). `sh install.sh --local --token-file <file> --only codex` does all of it.
+
+Codex reads `.agents/plugins/marketplace.json`, which lists `codex/myboard` and
+`codex/myboard-local`, in preference to `.claude-plugin/marketplace.json`.
+
 ### claude.ai, Claude Desktop and Cowork
 
 Customize → Plugins → add marketplace `Founds-ai/myboard-plugin` → Connect.
@@ -49,14 +72,14 @@ it how.
 
 - **ChatGPT**: Settings → Security → Developer mode → Plugins → + → `https://board.founds.dev/api/mcp`,
   with OAuth.
-- **Codex, Cursor, Hermes, Gemini, Antigravity**: `install.sh` already detects them; their
-  installers are coming soon.
+- **Cursor, Hermes, Gemini, Antigravity**: `install.sh` already detects them; their installers are
+  coming soon.
 
 ### Every app at once: install.sh
 
 `install.sh` sets up this machine: it writes the token to `~/.myboard/credentials` (mode 600),
 installs the hook client `~/.myboard/hook.sh`, then connects every app it detects. Today that
-means Claude Code; the other apps are detected and reported as coming.
+means Claude Code and Codex; the other apps are detected and reported as coming.
 
 The board serves it, so one line does it all:
 
@@ -100,17 +123,20 @@ and always exits 0, so a board that is down never breaks the app.
 |---|---|
 | `plugins/myboard/` | The cloud plugin. `.mcp.json` points at `https://board.founds.dev/api/mcp` (OAuth). |
 | `plugins/myboard-local/` | The Mac app plugin. `.mcp.json` points at `http://127.0.0.1:4137/api/mcp`; `scripts/token.sh` supplies the token. |
-| `shared/skills/myboard/` | The skill. `build` copies it into each plugin. |
+| `codex/myboard/`, `codex/myboard-local/` | The same two for Codex (`.codex-plugin/plugin.json`). The local one's `http_headers_helper` reads the token from `~/.myboard/credentials`. |
+| `.agents/plugins/marketplace.json` | The Codex marketplace, `myboard`. Codex prefers it to `.claude-plugin/marketplace.json`. |
+| `shared/skills/myboard/` | The skill. `build` copies it into each plugin, Claude's and Codex's. |
 | `shared/hook.sh` | The hook client for apps whose hooks run a command. |
 | `installer/install.src.sh` | The installer's source. `build` renders it into `install.sh`, with `hook.sh`, the skill, the JSON editor and the origin inside. |
 | `installer/json/` | The JSON editor `install.sh` uses: `core.js` (with `node.js` or `jxa.js` for osascript) and the same in `engine.py`. |
 | `install.sh` | The installer, one self-contained file. Generated: edit its source, not it. |
 | `test/install-test.sh` | Tests for `hook.sh` and `install.sh`: a fake HOME, stub apps, a stub board. |
-| `ORIGIN` | The board origin, stamped into `plugins/myboard/`, `install.sh`, the skill and this README. |
+| `ORIGIN` | The board origin, stamped into `plugins/myboard/`, `codex/myboard/`, `install.sh`, the skill and this README. |
 
-Both plugins carry the same two hooks, `mcp_tool` calls to the plugin's own server: `UserPromptSubmit`
-calls `board_capture`, and `Stop` calls `board_stop`. There is no `SessionStart` hook, because
-Claude Code refuses `mcp_tool` hooks on that event.
+All four plugins carry the same two hooks, `mcp_tool` calls to the plugin's own server:
+`UserPromptSubmit` calls `board_capture`, and `Stop` calls `board_stop`. Claude Code names that
+server `plugin:<plugin>:myboard` and Codex plainly `myboard`. There is no `SessionStart` hook,
+because Claude Code refuses `mcp_tool` hooks on that event.
 
 ## Develop
 
@@ -132,3 +158,7 @@ it twice, and fails if the two archives differ, so the same sources always give 
 Edit the skill in `shared/skills/myboard/`, never in a plugin's copy, and the installer in
 `installer/install.src.sh`, never `install.sh`. Run `build`, then commit the generated files with
 their sources: a marketplace installs straight from this repo.
+
+Codex keeps an installed plugin in a cache folder named after its `version`: bump it in
+`codex/*/.codex-plugin/plugin.json` with every change. Codex updates it with
+`codex plugin marketplace upgrade myboard` then `codex plugin add myboard@myboard`, which reinstalls.

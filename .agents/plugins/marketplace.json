@@ -1,0 +1,29 @@
+{
+  "name": "myboard",
+  "owner": {
+    "name": "MyBoard"
+  },
+  "interface": {
+    "displayName": "MyBoard"
+  },
+  "plugins": [
+    {
+      "name": "myboard",
+      "source": {
+        "source": "local",
+        "path": "./codex/myboard"
+      },
+      "description": "Connects Codex to MyBoard in the cloud: the board tools, the skill, and hooks that capture every request in the folder you work in.",
+      "category": "Productivity"
+    },
+    {
+      "name": "myboard-local",
+      "source": {
+        "source": "local",
+        "path": "./codex/myboard-local"
+      },
+      "description": "The same, for the board in the MyBoard Mac app (127.0.0.1:4137), authenticated with the token in ~/.myboard/credentials.",
+      "category": "Productivity"
+    }
+  ]
+}

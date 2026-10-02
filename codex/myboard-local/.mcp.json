@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "myboard": {
+      "url": "http://127.0.0.1:4137/api/mcp",
+      "http_headers_helper": "t=$(tr -d '\\r\\n' < \"$HOME/.myboard/credentials\" 2>/dev/null | sed -n 's/.*\"token\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p'); case $t in '' | *[!A-Za-z0-9._~+/=-]*) printf '{}' ;; *) printf '{\"Authorization\":\"Bearer %s\"}' \"$t\" ;; esac"
+    }
+  }
+}

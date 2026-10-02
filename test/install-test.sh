@@ -279,18 +279,69 @@ case "$*" in
   *) echo "stub claude: unexpected: $*" >&2; exit 2 ;;
 esac
 EOF
-for app in codex hermes; do
-  printf '#!/bin/sh\nprintf "%s %%s\\n" "$*" >> "$STUB_LOG"\n' "$app" > "$STUBS/$app"
-done
+cat > "$STUBS/codex" <<'EOF'
+#!/bin/sh
+# Stub codex (the 0.160.0 CLI): logs its argv. State in $STUB_STATE:
+#   codex-version   what --version reports (default 0.160.0)
+#   codex-markets   lines: name TAB sourceType TAB source
+#   codex-plugins   lines: pluginId TAB enabled
+printf 'codex %s\n' "$*" >> "$STUB_LOG"
+S=$STUB_STATE
+T=$(printf '\t')
+mkdir -p "$S"
+touch "$S/codex-markets" "$S/codex-plugins"
+drop() { awk -F "$T" -v a="$1" '$1 != a' "$2" > "$2.t"; mv "$2.t" "$2"; }
+case "$*" in
+  --version) printf 'codex-cli %s\n' "$(cat "$S/codex-version" 2>/dev/null || echo 0.160.0)" ;;
+  "plugin marketplace list --json")
+    printf '{\n  "marketplaces": ['
+    sep=
+    while IFS="$T" read -r name type source; do
+      [ -n "$name" ] || continue
+      printf '%s\n    {\n      "name": "%s",\n      "root": "/r",\n      "marketplaceSource": {\n        "sourceType": "%s",\n        "source": "%s"\n      }\n    }' "$sep" "$name" "$type" "$source"
+      sep=,
+    done < "$S/codex-markets"
+    printf '\n  ]\n}\n' ;;
+  "plugin marketplace add "*)
+    if [ -d "$4" ]; then type=local source=$(cd "$4" && pwd -P); else type=git source=https://github.com/${4%.git}.git; fi
+    old=$(awk -F "$T" '$1 == "myboard" { print $3 }' "$S/codex-markets")
+    if [ -n "$old" ] && [ "$old" != "$source" ]; then echo "Error: marketplace 'myboard' is already added from a different source" >&2; exit 1; fi
+    [ -n "$old" ] || printf 'myboard\t%s\t%s\n' "$type" "$source" >> "$S/codex-markets"
+    echo "Added marketplace \`myboard\` from $source." ;;
+  "plugin marketplace upgrade "*)
+    grep -q "^$4${T}git$T" "$S/codex-markets" || { echo "Error: marketplace \`$4\` is not configured as a Git marketplace" >&2; exit 1; }
+    echo "Upgraded marketplace \`$4\`." ;;
+  "plugin marketplace remove "*)
+    grep -q "^$4$T" "$S/codex-markets" || { echo "Error: marketplace \`$4\` is not configured or installed" >&2; exit 1; }
+    drop "$4" "$S/codex-markets"; echo "Removed marketplace \`$4\`." ;;
+  "plugin list --json")
+    printf '{\n  "installed": ['
+    sep=
+    while IFS="$T" read -r id enabled; do
+      [ -n "$id" ] || continue
+      printf '%s\n    {\n      "pluginId": "%s",\n      "installed": true,\n      "enabled": %s,\n      "source": {\n        "source": "local",\n        "path": "/p"\n      }\n    }' "$sep" "$id" "$enabled"
+      sep=,
+    done < "$S/codex-plugins"
+    # An available, uninstalled plugin with the same id proves only "installed" is read.
+    printf '\n  ],\n  "available": [\n    {\n      "pluginId": "myboard@myboard",\n      "enabled": true\n    }\n  ]\n}\n' ;;
+  "plugin add "*)
+    grep -q "^myboard$T" "$S/codex-markets" || { echo "Error: marketplace \`myboard\` is not configured" >&2; exit 1; }
+    drop "$3" "$S/codex-plugins"; printf '%s\ttrue\n' "$3" >> "$S/codex-plugins"; echo "Installed $3" ;;
+  "plugin remove "*) drop "$3" "$S/codex-plugins"; echo "Removed plugin $3" ;;
+  *) echo "stub codex: unexpected: $*" >&2; exit 2 ;;
+esac
+EOF
+printf '#!/bin/sh\nprintf "hermes %%s\\n" "$*" >> "$STUB_LOG"\n' > "$STUBS/hermes"
 chmod +x "$STUBS/claude" "$STUBS/codex" "$STUBS/hermes"
 
-# inst NAME ARGS...: run install.sh against fake home homes/NAME (or $IHOME), with the stubs
+# inst NAME ARGS...: run install.sh against fake home homes/NAME (or $IHOME), with the stubs on
+# PATH (or $IPATH)
 inst() {
   iname=$1
   shift
   ihome=${IHOME:-$RUN/homes/$iname}
   mkdir -p "$ihome"
-  env -i PATH="$STUBS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$ihome" \
+  env -i PATH="${IPATH:-$STUBS:/usr/bin:/bin:/usr/sbin:/sbin}" HOME="$ihome" \
     STUB_LOG="$RUN/stub-$iname.log" STUB_STATE="$RUN/stub-$iname" ${TTY_ANSWER:+MYBOARD_TTY="$TTY_ANSWER"} \
     "$ISH" "$INSTALL" "$@" > "$RUN/i.out" 2>&1
   CODE=$?
@@ -301,9 +352,10 @@ seed() { mkdir -p "$RUN/stub-$1"; printf '%s\n' "$3" >> "$RUN/stub-$1/$2"; }
 snapshot() { (cd "$1" && find . -print | sort | while IFS= read -r f; do [ -f "$f" ] && cksum < "$f"; echo "$f"; done); }
 TTY_ANSWER=
 IHOME=
+IPATH=
 printf '%s\n' "$TOKEN" > "$RUN/token-file"
 
-inst cloud --yes --token-file "$RUN/token-file" --marketplace "$REPO" --only claude-code,codex,hermes
+inst cloud --yes --token-file "$RUN/token-file" --marketplace "$REPO" --only claude-code
 M=$RUN/homes/cloud/.myboard
 check "cloud: exits 0" test "$CODE" -eq 0
 check "cloud: the MyBoard folder is 0700" test "$(mode "$M")" = "drwx------"
@@ -318,8 +370,8 @@ check "cloud: claude got marketplace add <src> --scope user" \
 check "cloud: claude got plugin install myboard@myboard --scope user" \
   test "$(lines "$RUN/stub-cloud.log" "claude plugin install myboard@myboard --scope user")" = 1
 check "cloud: says the next step is /mcp -> Authenticate" has "$OUT" "/mcp → plugin:myboard:myboard → Authenticate"
-check "cloud: the table shows codex detected, installer coming" sh -c 'printf "%s\n" "$1" | grep -E -q "^codex +yes .*coming"' sh "$OUT"
-check "cloud: the table shows cursor not selected" sh -c 'printf "%s\n" "$1" | grep -E -q "^cursor +- "' sh "$OUT"
+check "cloud: the table shows codex and cursor not selected" \
+  sh -c 'printf "%s\n" "$1" | grep -E -q "^codex +- " && printf "%s\n" "$1" | grep -E -q "^cursor +- "' sh "$OUT"
 
 inst cloud --yes --marketplace "$REPO" --only claude-code
 check "again: exits 0, keeping the credentials" sh -c '[ "$1" -eq 0 ] && printf "%s" "$2" | grep -q "keeping"' sh "$CODE" "$OUT"
@@ -422,6 +474,80 @@ inst weird --yes --uninstall
 check "... and uninstalls, leaving nothing" sh -c '[ "$1" -eq 0 ] && [ ! -e "$2/.myboard" ]' sh "$CODE" "$IHOME"
 check "... and nothing in the path was ever run" sh -c '[ -z "$(find "$1" -name "PWNED*" -print)" ] && [ ! -e PWNED ] && [ ! -e PWNED2 ]' sh "$RUN"
 IHOME=
+
+# ------------------------------------------------------------------------------------ Codex
+section "install.sh: Codex (run with $ISH)"
+inst codex --yes --token-file "$RUN/token-file" --marketplace "$REPO" --only codex
+check "codex: exits 0" test "$CODE" -eq 0
+check "codex: marketplace add <src>" test "$(lines "$RUN/stub-codex.log" "codex plugin marketplace add $REPO")" = 1
+check "codex: plugin add myboard@myboard" test "$(lines "$RUN/stub-codex.log" "codex plugin add myboard@myboard")" = 1
+check "codex: the table says installed" sh -c 'printf "%s\n" "$1" | grep -E -q "^codex +yes +plugin myboard@myboard +installed"' sh "$OUT"
+check "codex: next steps are codex mcp login myboard and trusting the hooks once" \
+  sh -c 'printf "%s" "$1" | grep -q "codex mcp login myboard" && printf "%s" "$1" | grep -q "Trust all and continue"' sh "$OUT"
+inst codex --yes --marketplace "$REPO" --only codex
+check "codex again: exits 0, adds nothing twice, and never upgrades a local marketplace" \
+  sh -c '[ "$1" -eq 0 ] && [ "$(grep -c "plugin marketplace add" "$2")" = 1 ] && [ "$(grep -c "plugin add" "$2")" = 1 ] && ! grep -q upgrade "$2"' \
+  sh "$CODE" "$RUN/stub-codex.log"
+check "codex again: says it is already installed" has "$OUT" "already installed"
+inst codex --yes --dry-run --uninstall
+check "codex dry run uninstall: removes nothing" sh -c '! grep -q "remove" "$1"' sh "$RUN/stub-codex.log"
+inst codex --yes --uninstall
+check "codex uninstall: plugin remove, then marketplace remove" \
+  sh -c 'grep -n -x -F "codex plugin remove myboard@myboard" "$1" | cut -d: -f1 > "$1.a" && grep -n -x -F "codex plugin marketplace remove myboard" "$1" | cut -d: -f1 > "$1.b" && [ "$(cat "$1.a")" -lt "$(cat "$1.b")" ]' \
+  sh "$RUN/stub-codex.log"
+check "codex uninstall: Codex is back as it was" sh -c '[ ! -s "$1/codex-plugins" ] && [ ! -s "$1/codex-markets" ]' sh "$RUN/stub-codex"
+
+seed codex-git codex-markets "myboard${TAB}git${TAB}https://github.com/Founds-ai/myboard-plugin.git"
+inst codex-git --yes --token "$TOKEN" --marketplace Founds-ai/myboard-plugin --only codex
+check "codex: the same marketplace from GitHub is upgraded, not added again" \
+  sh -c '[ "$(grep -c -x -F "codex plugin marketplace upgrade myboard" "$1")" = 1 ] && ! grep -q "marketplace add" "$1" && grep -q -x -F "codex plugin add myboard@myboard" "$1"' \
+  sh "$RUN/stub-codex-git.log"
+inst codex-git --yes --uninstall
+check "... and its uninstall removes the plugin but keeps the marketplace it did not add" \
+  sh -c 'grep -q -x -F "codex plugin remove myboard@myboard" "$1" && ! grep -q "marketplace remove" "$1"' sh "$RUN/stub-codex-git.log"
+
+seed codex-fork codex-markets "myboard${TAB}git${TAB}https://github.com/someone/fork.git"
+inst codex-fork --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+check "codex: a myboard marketplace from another source: stops, names it, adds nothing" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "someone/fork" && ! grep -q -E "marketplace add|plugin add" "$3"' sh "$CODE" "$OUT" "$RUN/stub-codex-fork.log"
+
+seed codex-old codex-version "0.148.2"
+inst codex-old --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+check "codex: a Codex older than 0.149.0 is refused, saying how to update, adding nothing" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "0.149.0" && printf "%s" "$2" | grep -q "npm i -g @openai/codex" && ! grep -q -E "marketplace|plugin" "$3"' \
+  sh "$CODE" "$OUT" "$RUN/stub-codex-old.log"
+
+inst codex-local --yes --local --token "$TOKEN" --marketplace "$REPO" --only codex
+check "codex local: plugin add myboard-local@myboard" test "$(lines "$RUN/stub-codex-local.log" "codex plugin add myboard-local@myboard")" = 1
+check "codex local: no sign-in step, the token comes from the credentials" \
+  sh -c '! printf "%s" "$1" | grep -q "codex mcp login" && printf "%s" "$1" | grep -q "credentials"' sh "$OUT"
+
+seed codex-both codex-markets "myboard${TAB}local${TAB}$REPO"
+seed codex-both codex-plugins "myboard-local@myboard${TAB}true"
+inst codex-both --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+check "codex: warns when the other variant is installed too" has "$OUT" "codex plugin remove myboard-local@myboard"
+
+seed codex-off codex-markets "myboard${TAB}local${TAB}$REPO"
+seed codex-off codex-plugins "myboard@myboard${TAB}false"
+inst codex-off --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+check "codex: installed but turned off: left as it is, saying how to turn it on" \
+  sh -c '[ "$1" -eq 0 ] && ! grep -q "plugin add" "$2" && printf "%s" "$3" | grep -q "turned off"' sh "$CODE" "$RUN/stub-codex-off.log" "$OUT"
+
+inst codex-dry --dry-run --token "$TOKEN" --marketplace "$REPO" --only codex
+check "codex dry run: adds nothing and says what it would do" \
+  sh -c '[ "$1" -eq 0 ] && ! grep -q -E "marketplace add|plugin add" "$2" && printf "%s" "$3" | grep -q "would: codex plugin add myboard@myboard"' \
+  sh "$CODE" "$RUN/stub-codex-dry.log" "$OUT"
+
+inst codex-gone --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+mkdir -p "$RUN/no-codex"
+ln -s "$STUBS/claude" "$RUN/no-codex/claude"
+IPATH="$RUN/no-codex:/usr/bin:/bin:/usr/sbin:/sbin"
+inst codex-gone --yes --uninstall
+IPATH=
+check "codex uninstall without codex on PATH: says so and keeps the record" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "codex is not on PATH" && grep -q codex-plugin "$3"' \
+  sh "$CODE" "$OUT" "$RUN/homes/codex-gone/.myboard/installed"
+
 check "the token never appeared in the installer's output" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$SEEN.install"
 
 # ------------------------------------------------------------------------ install.sh helpers
@@ -671,6 +797,21 @@ check "... the same for write_file" \
   sh -c '[ "$1" -ne 0 ] && [ "$(cat "$2")" = "someone else" ] && ! ls "$2".*.bak > /dev/null 2>&1 && ! grep -q owned.txt "$3" 2>/dev/null' \
   sh "$CODE" "$F" "$RUN/homes/failed/.myboard/installed"
 LIBPATH=$LIBBIN:/usr/bin:/bin
+
+J='{"marketplaces":[{"name":"a","tags":[{"name":"decoy"}],"marketplaceSource":{"sourceType":"git","source":"https://x/y.git"}},{"name":"b","root":"/r b"}],"other":[{"name":"c"}]}'
+lib rows <<EOF
+printf '%s' '$J' | json_rows marketplaces name marketplaceSource.source root
+EOF
+check "json_rows: the named array's objects, nested fields by a.b, other arrays and nested arrays ignored" \
+  test "$OUT" = "$(printf 'a\thttps://x/y.git\t\nb\t\t/r b')"
+lib rows <<'EOF'
+printf '%s' '[{"id":"x@m","enabled":false,"scope":"user"},{"id":"y@m","enabled":true}]' | json_rows '' id enabled
+EOF
+check "json_rows: '' reads a top-level array" test "$OUT" = "$(printf 'x@m\tfalse\ny@m\ttrue')"
+lib rows <<'EOF'
+printf '%s' '{"installed":[],"available":[{"pluginId":"z"}]}' | json_rows installed pluginId
+EOF
+check "json_rows: an empty named array gives no lines" test -z "$OUT"
 
 lib hooks <<'EOF'
 hook_command prompt cursor

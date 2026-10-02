@@ -11,8 +11,8 @@
 #                      With neither, on a terminal, it asks for the token without echoing it.
 #   --origin URL       the board, scheme://host[:port]. Default: the board this file came from.
 #   --local            the board in the MyBoard Mac app (http://127.0.0.1:4137), and the
-#                      myboard-local plugin for Claude Code
-#   --marketplace SRC  where Claude Code finds the plugins. Default: Founds-ai/myboard-plugin
+#                      myboard-local plugin for Claude Code and Codex
+#   --marketplace SRC  where Claude Code and Codex find the plugins. Default: Founds-ai/myboard-plugin
 #   --only APPS        comma-separated, from: claude-code,codex,cursor,hermes,gemini,antigravity
 #   --dry-run          print every action, change nothing
 #   --uninstall        take back what this installer added (see below)
@@ -187,6 +187,7 @@ checksum() { cksum < "$1" | awk '{ print $1 ":" $2 }'; }
 #   newfile  PATH                         a file that did not exist before (deleted once empty)
 #   dir      PATH                         a directory it created (removed once empty)
 #   claude-marketplace NAME, claude-plugin ID, claude-enabled ID   what it did in Claude Code
+#   codex-marketplace NAME, codex-plugin ID                         what it did in Codex
 
 record_get() { # KIND TARGET FIELD: that field of the line for KIND and TARGET
 	[ -f "$MANIFEST" ] || return 0
@@ -510,35 +511,56 @@ hook_argv() {
 # install_skill DIR APP: write the MyBoard skill to DIR/SKILL.md
 install_skill() { write_file "$1/SKILL.md" 644 "$2" "$(emit_skill_md)"; }
 
-# json_rows FIELD...: one line per object of the JSON array on stdin, with those of its scalar
-# members, tab-separated. Nested objects are skipped: only an element's own members count.
+# json_rows ARRAY FIELD...: one line per object of a JSON array on stdin, with those FIELDs of
+# it, tab-separated. ARRAY is "" for an array at the top level, else the member of the top-level
+# object that holds it. A FIELD names a scalar member, or a nested one as a.b; anything inside a
+# nested array is skipped. String values keep their JSON escapes.
 json_rows() {
-	FIELDS=$* awk '
-		BEGIN { RS = "\001"; wanted = split(ENVIRON["FIELDS"], want, " ") }
+	jr_array=$1
+	shift
+	ARRAY=$jr_array FIELDS=$* awk '
+		function value(v,   k, p) {
+			if (adepth <= 0 || d <= adepth || type[adepth + 1] != "{") return
+			p = ""
+			for (k = adepth + 1; k <= d; k++) {
+				if (type[k] != "{") return
+				p = p (k > adepth + 1 ? "." : "") key[k]
+			}
+			got[elem, p] = v
+		}
+		BEGIN { RS = "\001"; wanted = split(ENVIRON["FIELDS"], want, " "); target = ENVIRON["ARRAY"] }
 		{
-			s = $0; n = length(s); i = 1; depth = 0; key = ""
+			s = $0; n = length(s); i = 1; d = 0; adepth = 0
 			while (i <= n) {
 				c = substr(s, i, 1)
 				if (c == "\"") {
 					j = i + 1; v = ""
 					while (j <= n) {
-						d = substr(s, j, 1)
-						if (d == "\\") { v = v substr(s, j, 2); j += 2; continue }
-						if (d == "\"") break
-						v = v d; j++
+						ch = substr(s, j, 1)
+						if (ch == "\\") { v = v substr(s, j, 2); j += 2; continue }
+						if (ch == "\"") break
+						v = v ch; j++
 					}
 					i = j + 1; k = i
 					while (k <= n && index(" \t\r\n", substr(s, k, 1))) k++
-					if (substr(s, k, 1) == ":") { if (depth == 2) key = v; i = k + 1; continue }
-					if (depth == 2 && key != "") { got[elem, key] = v; key = "" }
+					if (substr(s, k, 1) == ":" && type[d] == "{") { key[d] = v; i = k + 1; continue }
+					value(v)
 					continue
 				}
-				if (c == "{" || c == "[") { depth++; if (depth == 2 && c == "{") elem++; if (depth > 2) key = ""; i++; continue }
-				if (c == "}" || c == "]") { depth--; i++; continue }
+				if (c == "{" || c == "[") {
+					if (c == "[" && adepth == 0 && ((d == 0 && target == "") || (d == 1 && type[1] == "{" && key[1] == target && target != ""))) adepth = d + 1
+					if (c == "{" && adepth > 0 && d == adepth) elem++
+					d++; type[d] = c; key[d] = ""
+					i++; continue
+				}
+				if (c == "}" || c == "]") {
+					if (adepth > 0 && d == adepth) adepth = -1
+					d--; i++; continue
+				}
 				if (index("-0123456789tfn", c)) {
 					j = i
 					while (j <= n && index("+-.0123456789eEtruefalsn", substr(s, j, 1))) j++
-					if (depth == 2 && key != "") { got[elem, key] = substr(s, i, j - i); key = "" }
+					value(substr(s, i, j - i))
 					i = j; continue
 				}
 				i++
@@ -596,7 +618,7 @@ install_claude_code() {
 		cc_other=myboard
 	fi
 	cc_id=$cc_plugin@$MARKETPLACE_NAME
-	cc_market=$(claude_cli plugin marketplace list --json 2> /dev/null | json_rows name source repo path url |
+	cc_market=$(claude_cli plugin marketplace list --json 2> /dev/null | json_rows '' name source repo path url |
 		N=$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["N"] { print; exit }')
 	if [ -z "$cc_market" ]; then
 		if act "claude plugin marketplace add $MARKETPLACE --scope user" claude_cli plugin marketplace add "$MARKETPLACE" --scope user; then
@@ -614,7 +636,7 @@ install_claude_code() {
 		next_step "Claude Code already has a marketplace named $MARKETPLACE_NAME, from ${cc_from:-elsewhere}, not $MARKETPLACE. Use --marketplace ${cc_from:-<its source>}, or remove it: claude plugin marketplace remove $MARKETPLACE_NAME --scope user"
 		return 1
 	fi
-	cc_plugins=$(claude_cli plugin list --json 2> /dev/null | json_rows id scope enabled)
+	cc_plugins=$(claude_cli plugin list --json 2> /dev/null | json_rows '' id scope enabled)
 	cc_state=$(printf '%s\n' "$cc_plugins" | ID=$cc_id awk -F "$TAB" '$1 == ENVIRON["ID"] && $2 == "user" { print ($3 == "false" ? "disabled" : "enabled"); exit }')
 	case $cc_state in
 		enabled) cc_result="already installed" ;;
@@ -649,14 +671,138 @@ install_claude_code() {
 	row claude-code yes "plugin $cc_id" "$cc_result"
 }
 
-# ---- STUBS. Installers still to come: Codex in task C4; Cursor, Hermes, Gemini and Antigravity
-# in task C5. Detection is provisional until then: the app's command on PATH, or its folder in HOME.
+# ------------------------------------------------------------------------------------ Codex
+# The Codex plugins in codex/, from the marketplace in .agents/plugins/marketplace.json (Codex
+# prefers it to .claude-plugin/marketplace.json, which lists the Claude plugins). Each carries the
+# skill, the myboard MCP server and two mcp_tool hooks. Proven on 0.160.0 (docs/clients.md):
+#   0.149.0  the first release that runs mcp_tool hooks (0.148.0 parses and skips them)
+#   0.148.0  http_headers_helper, which myboard-local reads its token with
+#   0.131.0  codex plugin add/list/remove; plugin hooks on by default
+CODEX_MIN=0.149.0
+
+detect_codex() { have codex; }
+
+# codex_cli ARGS...: codex, run from / with no input, so a project's .codex/ is never read
+codex_cli() { (cd / && codex "$@" < /dev/null); }
+
+# version_lt A B: is the version A (x.y.z) older than B?
+version_lt() {
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		split(a, x, "."); split(b, y, ".")
+		for (i = 1; i <= 3; i++) { if (x[i] + 0 < y[i] + 0) exit 0; if (x[i] + 0 > y[i] + 0) exit 1 }
+		exit 1 }'
+}
+
+# github_repo SOURCE: owner/repo, lower-cased, for a GitHub source in any of its spellings
+github_repo() {
+	gr_repo=$1
+	case $gr_repo in
+		https://github.com/*) gr_repo=${gr_repo#https://github.com/} ;;
+		git@github.com:*) gr_repo=${gr_repo#git@github.com:} ;;
+		*://* | git@*) return 1 ;;
+	esac
+	gr_repo=${gr_repo%%@*}
+	gr_repo=${gr_repo%/}
+	lower "${gr_repo%.git}"
+}
+
+# codex_same_marketplace SRC ROW: does the Codex marketplace ROW (name type source) come from SRC?
+codex_same_marketplace() {
+	cs_type=$(printf '%s' "$2" | cut -f 2)
+	cs_source=$(printf '%s' "$2" | cut -f 3)
+	if [ -d "$1" ]; then
+		[ "$cs_type" = local ] && [ -d "$cs_source" ] && [ "$(cd "$1" && pwd -P)" = "$(cd "$cs_source" && pwd -P)" ]
+		return
+	fi
+	if cs_want=$(github_repo "$1"); then
+		[ "$cs_want" = "$(github_repo "$cs_source")" ]
+	else
+		[ "${1%.git}" = "${cs_source%.git}" ]
+	fi
+}
+
+install_codex() {
+	cx_plugin=myboard
+	cx_other=myboard-local
+	if [ "$LOCAL" = 1 ]; then
+		cx_plugin=myboard-local
+		cx_other=myboard
+	fi
+	cx_id=$cx_plugin@$MARKETPLACE_NAME
+	cx_version=$(codex_cli --version 2> /dev/null | awk 'NR == 1 { print $NF }')
+	case $cx_version in
+		[0-9]*.[0-9]*) ;;
+		*) cx_version= ;;
+	esac
+	if [ -z "$cx_version" ] || version_lt "$cx_version" "$CODEX_MIN"; then
+		row codex yes "plugin $cx_id" "needs Codex $CODEX_MIN+ (has ${cx_version:-an unknown version})"
+		next_step "Codex ${cx_version:-(unknown version)} cannot run MyBoard's plugin, which needs $CODEX_MIN or later: update it (npm i -g @openai/codex@latest, or brew upgrade codex), then run this again."
+		return 1
+	fi
+	cx_market=$(codex_cli plugin marketplace list --json 2> /dev/null |
+		json_rows marketplaces name marketplaceSource.sourceType marketplaceSource.source |
+		N=$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["N"] { print; exit }')
+	if [ -z "$cx_market" ]; then
+		if act "codex plugin marketplace add $MARKETPLACE" codex_cli plugin marketplace add "$MARKETPLACE"; then
+			record codex codex-marketplace "$MARKETPLACE_NAME"
+		else
+			row codex yes "plugin $cx_id" "failed to add the marketplace"
+			return 1
+		fi
+	elif codex_same_marketplace "$MARKETPLACE" "$cx_market"; then
+		# A local marketplace is read where it is; only a Git one has a snapshot to refresh.
+		if [ "$(printf '%s' "$cx_market" | cut -f 2)" = git ]; then
+			act "codex plugin marketplace upgrade $MARKETPLACE_NAME" codex_cli plugin marketplace upgrade "$MARKETPLACE_NAME" ||
+				warn "could not upgrade the $MARKETPLACE_NAME marketplace; installing from what it has"
+		fi
+	else
+		cx_from=$(printf '%s' "$cx_market" | cut -f 3)
+		row codex yes "plugin $cx_id" "stopped: another myboard marketplace"
+		next_step "Codex already has a marketplace named $MARKETPLACE_NAME, from ${cx_from:-elsewhere}, not $MARKETPLACE. Use --marketplace ${cx_from:-<its source>}, or remove it: codex plugin marketplace remove $MARKETPLACE_NAME"
+		return 1
+	fi
+	cx_plugins=$(codex_cli plugin list --json 2> /dev/null | json_rows installed pluginId enabled)
+	cx_state=$(printf '%s\n' "$cx_plugins" | ID=$cx_id awk -F "$TAB" '$1 == ENVIRON["ID"] { print ($2 == "false" ? "off" : "on"); exit }')
+	case $cx_state in
+		on) cx_result="already installed" ;;
+		off)
+			# Turning it back on (codex plugin add does) could not be undone: Codex has no
+			# disable command. The person turned it off, so it stays off.
+			cx_result="installed but turned off: left so"
+			next_step "Codex has $cx_id turned off; to turn it on: codex plugin add $cx_id"
+			;;
+		*)
+			act "codex plugin add $cx_id" codex_cli plugin add "$cx_id" || {
+				row codex yes "plugin $cx_id" "failed to install"
+				return 1
+			}
+			record codex codex-plugin "$cx_id"
+			cx_result=installed
+			[ "$DRY_RUN" = 0 ] || cx_result="would install"
+			;;
+	esac
+	if printf '%s\n' "$cx_plugins" | ID=$cx_other@$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["ID"] && $2 != "false" { found = 1 } END { exit !found }'; then
+		next_step "Codex also has $cx_other, so every prompt would be captured twice: codex plugin remove $cx_other@$MARKETPLACE_NAME"
+	fi
+	if [ "$LOCAL" = 1 ]; then
+		next_step "Codex: myboard-local reads the token in ~/.myboard/credentials, so there is no sign-in step."
+		[ "$MB_HOME" = "$HOME/.myboard" ] ||
+			next_step "  ...but Codex gives its MCP helper no MYBOARD_HOME, so it reads ~/.myboard/credentials, not $CREDENTIALS."
+	else
+		next_step "Codex: sign in to the board once: codex mcp login myboard"
+	fi
+	next_step "Codex runs a new hook only after you trust it: start codex once and choose \"Trust all and continue\" at \"Hooks need review\" (or use /hooks). Until then MyBoard captures nothing in Codex, and codex exec never asks."
+	row codex yes "plugin $cx_id" "$cx_result"
+}
+
+need_codex() { have codex || warn "codex is not on PATH, so $1 stays"; }
+
+# ---- STUBS. Installers still to come: Cursor, Hermes, Gemini and Antigravity in task C5.
+# Detection is provisional until then: the app's command on PATH, or its folder in HOME.
 coming() {
 	say "  $1: installer coming soon"
 	row "$1" yes - "installer coming soon"
 }
-detect_codex() { have codex || [ -d "$HOME/.codex" ]; }
-install_codex() { coming codex; }
 detect_cursor() { have cursor || [ -d "$HOME/.cursor" ]; }
 install_cursor() { coming cursor; }
 detect_hermes() { have hermes || [ -d "$HOME/.hermes" ]; }
@@ -677,8 +823,8 @@ usage: sh install.sh [--token-file PATH | --token TOKEN] [--origin URL | --local
   --token TOKEN      the same from the command line, where shell history and ps can see it;
                      with neither, on a terminal, it asks for the token without echoing it
   --origin URL       the board, scheme://host[:port]
-  --local            the board in the MyBoard Mac app, and the myboard-local plugin
-  --marketplace SRC  where Claude Code finds the plugins (default Founds-ai/myboard-plugin)
+  --local            the board in the MyBoard Mac app, and the myboard-local plugins
+  --marketplace SRC  where Claude Code and Codex find the plugins (default Founds-ai/myboard-plugin)
   --only APPS        comma-separated: claude-code,codex,cursor,hermes,gemini,antigravity
   --dry-run          print every action, change nothing
   --uninstall        take back exactly what this installer added
@@ -950,6 +1096,8 @@ undo_line() { # APP KIND TARGET SAFETY DATA: take back one recorded line; 1 keep
 		claude-plugin) need_claude "$3" && act "claude plugin uninstall $3 --scope user" claude_cli plugin uninstall "$3" --scope user ;;
 		claude-enabled) need_claude "$3" && act "claude plugin disable $3 --scope user" claude_cli plugin disable "$3" --scope user ;;
 		claude-marketplace) need_claude "$3" && act "claude plugin marketplace remove $3 --scope user" claude_cli plugin marketplace remove "$3" --scope user ;;
+		codex-plugin) need_codex "$3" && act "codex plugin remove $3" codex_cli plugin remove "$3" ;;
+		codex-marketplace) need_codex "$3" && act "codex plugin marketplace remove $3" codex_cli plugin marketplace remove "$3" ;;
 		json) undo_json "$3" "$4" "$5" ;;
 		block) undo_block "$3" "$4" "$5" ;;
 		file) undo_file "$3" "$4" "$5" ;;
