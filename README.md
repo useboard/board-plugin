@@ -40,7 +40,9 @@ To keep the file in another folder, set `MYBOARD_HOME` to that folder.
 
 ### Codex
 
-Needs Codex 0.149.0 or later (`codex --version`; update with `npm i -g @openai/codex@latest`).
+Needs **Codex 0.149.0 or later**, the first release that runs the plugin's hooks. Check with
+`codex --version`; update with `brew upgrade codex` if Homebrew installed it, else
+`npm i -g @openai/codex`. `install.sh` refuses an older Codex and says so.
 
 ```bash
 codex plugin marketplace add Founds-ai/myboard-plugin
@@ -48,11 +50,13 @@ codex plugin add myboard@myboard
 codex mcp login myboard
 ```
 
-Then start `codex` once and choose **Trust all and continue** at "Hooks need review" (or review
-them in `/hooks`). Codex runs no hook until you trust it, and `codex exec` never asks, so until
-then nothing is captured. The plugin carries the skill, the `myboard` MCP server and two hooks:
-`UserPromptSubmit` calls `board_capture` and `Stop` calls `board_stop`, both `mcp_tool` calls to
-the plugin's server, which Codex names plainly `myboard`.
+Then **approve MyBoard's hooks once**: start `codex` and choose **Trust all and continue** when it
+says "Hooks need review" (or trust them in `/hooks`). Codex runs no hook until you do, and
+`codex exec` never asks, so until then nothing is captured. MyBoard does not approve them for you.
+
+The plugin carries the skill, the `myboard` MCP server and two hooks: `UserPromptSubmit` calls
+`board_capture` and `Stop` calls `board_stop`, both `mcp_tool` calls to the plugin's server,
+which Codex names plainly `myboard`.
 
 With the MyBoard Mac app, install `myboard-local@myboard` instead and skip the login: its server
 reads the token from `~/.myboard/credentials` (always that path: Codex gives the helper no
@@ -98,8 +102,9 @@ setting off. To add only the cloud board's MCP server, without hooks, use one of
 `config.yaml` whole when it saves, dropping comments, so MyBoard edits it only through Hermes and
 keeps a safety copy first.
 
-Then start `hermes` once in a terminal and answer **y** at "Allow this hook to run?". Hermes asks
-once per hook, and `hermes -z`, cron and the gateway never ask, so until then nothing is captured.
+Then **approve MyBoard's hook once**: start `hermes` in a terminal and answer **y** when it asks
+"Allow this hook to run?". Hermes asks once per hook, and `hermes -z`, cron and the gateway never
+ask, so until then nothing is captured. MyBoard does not approve it for you.
 
 ### Gemini CLI and Antigravity
 
@@ -118,7 +123,8 @@ What each app sends and expects is in [docs/clients.md](docs/clients.md).
 
 `install.sh` sets up this machine: it writes the token to `~/.myboard/credentials` (mode 600),
 installs the hook client `~/.myboard/hook.sh`, then connects every app it detects: Claude Code,
-Codex, Cursor, Hermes, Gemini CLI and Antigravity.
+Codex, Cursor, Hermes, Gemini CLI and Antigravity. Its last lines say what is left to you; for
+Codex and Hermes that is approving MyBoard's hooks once, when the app asks.
 
 The board serves it, so one line does it all:
 
@@ -156,7 +162,9 @@ rewritten, markers that are not one pair) is refused and left as it is.
 
 `hook.sh <event> <client>` is how apps whose hooks run a command reach the board. It reads the
 hook's JSON on stdin, posts it to `<origin>/api/agents/hook`, prints the board's answer (or `{}`),
-and always exits 0, so a board that is down never breaks the app.
+and always exits 0, so a board that is down never breaks the app. It sends at most 256 KB, or
+8 MB from Hermes, whose payload carries the whole conversation (the board reads only its last
+user turn).
 
 ## What is in it
 

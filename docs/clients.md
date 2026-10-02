@@ -22,7 +22,8 @@ is marked:
 `hook.sh <event> <client>` posts the app's hook JSON unchanged to
 `<origin>/api/agents/hook?event=<event>&client=<client>` with the bearer token, and prints the
 board's answer, or `{}` when anything fails. So for every command-hook app below, **the board's
-answer is exactly what the app reads**, in that app's own shape.
+answer is exactly what the app reads**, in that app's own shape. It sends a payload of up to
+256 KB, or up to 8 MB when `client=hermes`; a larger one is not sent, and the app gets `{}`.
 
 ### What the board must get right (for A7 and A8)
 
@@ -41,11 +42,17 @@ answer is exactly what the app reads**, in that app's own shape.
    Do not capture the board's own reminder as a request.
 5. **`cwd` is the real path.** Codex and Hermes resolve symbolic links: a repo opened as
    `/Users/x/data/repo` arrives as `/Volumes/Disk/data/repo`. Proven for both.
-6. **Hermes sends the whole conversation every turn.** Its `pre_llm_call` payload carries
-   `extra.conversation_history`. `hook.sh` refuses payloads over 256 KB, so in a long Hermes
-   session the capture stops (the first turn here was 588 bytes). See "Open questions".
+6. **Hermes sends the whole conversation every turn, and the board reads only its last user
+   turn.** Its `pre_llm_call` payload carries `extra.conversation_history` (588 bytes on the
+   first turn here, growing every turn), so `hook.sh` lets Hermes send up to 8 MB. The board's
+   `/api/agents/hook` takes the prompt from `extra.user_message`, which is the last
+   `"role": "user"` entry of that history, and ignores the rest of it.
 7. **Gemini escapes `<` and `>`** in `additionalContext` (to `&lt;` and `&gt;`), so the project
    block should not need them.
+8. **The board ignores an `x-myboard-folder` that was never filled in.** A header value that
+   still looks like an unsubstituted `${…}` (Cursor's global `mcp.json` may send
+   `${workspaceFolder}` as it is) is treated as absent. The folder then comes from the hook
+   (`workspace_roots[0]` for Cursor) or from the agent's `board_open({folder})`.
 
 ## Claude Code
 
@@ -179,7 +186,8 @@ Config only: Cursor is not installed on this Mac. Sources: [hooks](https://curso
 - `~/.cursor/hooks.json` is `{"version": 1, "hooks": {"<event>": [{"command": "…"}]}}`. User
   hooks run from `~/.cursor/`, through a shell.
 - `~/.cursor/mcp.json` has `url` and `headers`. `${workspaceFolder}` is interpolated in `url` and
-  `headers`. What it means in the global file is not documented.
+  `headers`. What it means in the global file is not documented; if Cursor sends it as it is,
+  the board ignores the header (item 8 above).
 - Skills are read from `~/.cursor/skills/`. User rules are read from `~/.cursor/rules/*.mdc`
   ([help center](https://cursor.com/help/customization/rules)).
 
@@ -289,9 +297,12 @@ Mapping (A8):
 
 | Board field | Hermes field |
 |---|---|
-| prompt | `extra.user_message` (before skill injection) |
+| prompt | `extra.user_message` (before skill injection): the last user turn, also the last `"role": "user"` entry of `extra.conversation_history` |
 | session key | `session_id` |
 | folder | `cwd` |
+
+The board reads nothing else of `extra.conversation_history`. `hook.sh` sends Hermes payloads
+of up to 8 MB (256 KB for every other app), because the history grows every turn.
 
 **MCP.** Proven by `hermes mcp test myboard` and `hermes -z`:
 - `Authorization` arrives as `Bearer <token>`, filled in from `.env`.
@@ -363,19 +374,25 @@ If hooks are added later:
 
 Both use camelCase JSON.
 
+## Decisions (2026-10-02)
+
+1. **Hermes payloads: the cap is per client.** `hook.sh` sends up to 8 MB for `client=hermes` and
+   256 KB for every other app. The board's `/api/agents/hook` reads only the last user turn from
+   Hermes's payload (item 6 above).
+2. **An unfilled `x-myboard-folder` is ignored.** The board treats a value that still looks like
+   `${…}` as absent (item 8 above).
+3. **MyBoard never approves its own hooks.**
+   - Codex ("Trust all and continue") and Hermes ("Allow this hook to run?") ask the person once,
+     and the installer's last lines and the README tell them to.
+   - The installer could have pre-approved exactly MyBoard's hooks: Codex `trusted_hash` from
+     `hooks/list`, Hermes `shell-hooks-allowlist.json`. It does not, because those prompts exist
+     to stop a program from enabling its own hooks.
+
 ## Open questions
 
-1. **Hermes payloads outgrow `hook.sh`.**
-   - Hermes puts the full `conversation_history` in every `pre_llm_call` payload, and `hook.sh`
-     drops payloads over 256 KB.
-   - A long Hermes session therefore stops being captured. The agent's `board_log` still works.
-   - Options: raise the cap for `client=hermes`, or strip `extra.conversation_history` in
-     `hook.sh` before posting.
-2. **Cursor's `${workspaceFolder}` in the global `mcp.json` is undocumented.** If it stays
-   literal, the header carries the text `${workspaceFolder}`. The board should ignore a header
-   value that starts with `${`, and fall back to the hook's `workspace_roots`.
-3. **Trust and consent are left to the person** in Codex ("Trust all and continue") and Hermes
-   ("Allow this hook to run?").
-   - The installer could pre-approve exactly MyBoard's hooks: Codex `trusted_hash` from
-     `hooks/list`, and Hermes `shell-hooks-allowlist.json`.
-   - It does not, because those prompts exist to stop a program from enabling its own hooks.
+1. **An 8 MB Hermes payload may not upload in time.**
+   - `hook.sh` gives curl 5 s in all (`--max-time 5`), and Hermes's hook gets 10 s.
+   - Measured on this Mac, an 8.38 MB payload took 2.1 s under `sh` and 1.0 s under `dash` to a
+     local board.
+   - Over a slow uplink, a payload near the cap can miss the 5 s and is not captured (the app
+     gets `{}`). Typical sessions are far smaller.

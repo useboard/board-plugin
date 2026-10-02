@@ -44,18 +44,19 @@ NL='
 emit_hook_sh() {
 	cat <<'MYBOARD_EMBEDDED_HOOK_SH'
 #!/bin/sh
-# MyBoard hook client, for apps whose hooks run a command (Cursor, Hermes, Gemini, Antigravity,
-# Codex). Claude Code does not need it: its plugin calls the board over MCP.
+# MyBoard hook client, for apps whose hooks run a command (Cursor, Hermes, Gemini CLI). Claude
+# Code and Codex do not need it: their plugins call the board over MCP.
 #
 #   hook.sh <event> <client> < payload
 #     event   prompt | stop | session-start | tool
 #     client  cursor | hermes | gemini | antigravity | codex | claude-code
 #
-# It reads the app's hook payload from stdin, byte for byte (at most 256 KB), POSTs it to
+# It reads the app's hook payload from stdin, byte for byte, POSTs it to
 # <origin>/api/agents/hook?event=<event>&client=<client>, and prints the board's answer when
-# the board answered 2xx with a JSON object, else {}. It always exits 0, even when stopped by
-# TERM or HUP: a broken board must never break the app. A problem is reported in one line on
-# stderr, never with the token.
+# the board answered 2xx with a JSON object, else {}. A payload is at most 256 KB, or 8 MB from
+# Hermes, which sends the whole conversation every turn (the board reads only its last user
+# turn). It always exits 0, even when stopped by TERM or HUP: a broken board must never break
+# the app. A problem is reported in one line on stderr, never with the token.
 #
 # The origin and token come from ${MYBOARD_HOME:-~/.myboard}/credentials, which install.sh
 # writes: {"origin":"https://…","token":"fb_…"}. MYBOARD_ORIGIN overrides the origin only.
@@ -64,7 +65,6 @@ emit_hook_sh() {
 
 LC_ALL=C
 export LC_ALL
-MAX_BYTES=262144
 ANSWERED=0
 
 reply_empty() {
@@ -77,6 +77,12 @@ reply_empty() {
 }
 trap '' PIPE
 trap 'reply_empty' HUP TERM
+
+# The cap is per client: Hermes's pre_llm_call payload carries the whole conversation.
+case ${2:-} in
+  hermes) MAX_BYTES=8388608 MAX_LABEL='8 MB' ;;
+  *) MAX_BYTES=262144 MAX_LABEL='256 KB' ;;
+esac
 
 # Read the whole payload first, so the app never writes into a closed pipe. The x keeps any
 # trailing newlines, and one byte more than the cap is how an oversized payload is recognised.
@@ -91,7 +97,7 @@ case ${2:-} in
   cursor | hermes | gemini | antigravity | codex | claude-code) ;;
   *) reply_empty "unknown client '${2:-}'" ;;
 esac
-[ "${#payload}" -le "$MAX_BYTES" ] || reply_empty "payload over 256 KB, not sent"
+[ "${#payload}" -le "$MAX_BYTES" ] || reply_empty "payload over $MAX_LABEL, not sent"
 [ -n "$payload" ] || payload='{}'
 
 [ -n "${HOME:-}${MYBOARD_HOME:-}" ] || reply_empty "neither HOME nor MYBOARD_HOME is set"
@@ -1883,7 +1889,7 @@ install_codex() {
 	esac
 	if [ -z "$cx_version" ] || version_lt "$cx_version" "$CODEX_MIN"; then
 		row codex yes "plugin $cx_id" "needs Codex $CODEX_MIN+ (has ${cx_version:-an unknown version})"
-		next_step "Codex ${cx_version:-(unknown version)} cannot run MyBoard's plugin, which needs $CODEX_MIN or later: update it (npm i -g @openai/codex@latest, or brew upgrade codex), then run this again."
+		next_step "Codex ${cx_version:-(unknown version)} cannot run MyBoard's plugin, which needs $CODEX_MIN or later: update it (brew upgrade codex if Homebrew installed it, else npm i -g @openai/codex), then run this again."
 		return 1
 	fi
 	cx_market=$(codex_cli plugin marketplace list --json 2> /dev/null |
@@ -1938,7 +1944,7 @@ install_codex() {
 	else
 		next_step "Codex: sign in to the board once: codex mcp login myboard"
 	fi
-	next_step "Codex runs a new hook only after you trust it: start codex once and choose \"Trust all and continue\" at \"Hooks need review\" (or use /hooks). Until then MyBoard captures nothing in Codex, and codex exec never asks."
+	next_step "Approve MyBoard's hooks once in Codex: start codex and choose \"Trust all and continue\" when it says \"Hooks need review\" (or trust them in /hooks). Codex runs no hook until you do, codex exec never asks, and MyBoard does not approve them for you."
 	row codex yes "plugin $cx_id" "$cx_result"
 }
 
@@ -2068,7 +2074,7 @@ install_hermes() {
 	fi
 	install_skill "$(dirname "$hm_config")/skills/myboard" hermes || return 1
 	[ "$DRY_RUN" = 0 ] || hm_result="would connect"
-	next_step "Hermes asks once before it runs MyBoard's hook: start hermes in a terminal and answer y at \"Allow this hook to run?\". hermes -z, cron and the gateway never ask, so they capture nothing until you have."
+	next_step "Approve MyBoard's hook once in Hermes: start hermes in a terminal and answer y when it asks \"Allow this hook to run?\". Hermes runs no new hook until you do, hermes -z, cron and the gateway never ask, and MyBoard does not approve it for you."
 	row hermes yes "$hm_action" "$hm_result"
 	return "$hm_status"
 }

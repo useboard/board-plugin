@@ -807,7 +807,7 @@ install_codex() {
 	esac
 	if [ -z "$cx_version" ] || version_lt "$cx_version" "$CODEX_MIN"; then
 		row codex yes "plugin $cx_id" "needs Codex $CODEX_MIN+ (has ${cx_version:-an unknown version})"
-		next_step "Codex ${cx_version:-(unknown version)} cannot run MyBoard's plugin, which needs $CODEX_MIN or later: update it (npm i -g @openai/codex@latest, or brew upgrade codex), then run this again."
+		next_step "Codex ${cx_version:-(unknown version)} cannot run MyBoard's plugin, which needs $CODEX_MIN or later: update it (brew upgrade codex if Homebrew installed it, else npm i -g @openai/codex), then run this again."
 		return 1
 	fi
 	cx_market=$(codex_cli plugin marketplace list --json 2> /dev/null |
@@ -862,7 +862,7 @@ install_codex() {
 	else
 		next_step "Codex: sign in to the board once: codex mcp login myboard"
 	fi
-	next_step "Codex runs a new hook only after you trust it: start codex once and choose \"Trust all and continue\" at \"Hooks need review\" (or use /hooks). Until then MyBoard captures nothing in Codex, and codex exec never asks."
+	next_step "Approve MyBoard's hooks once in Codex: start codex and choose \"Trust all and continue\" when it says \"Hooks need review\" (or trust them in /hooks). Codex runs no hook until you do, codex exec never asks, and MyBoard does not approve them for you."
 	row codex yes "plugin $cx_id" "$cx_result"
 }
 
@@ -992,7 +992,7 @@ install_hermes() {
 	fi
 	install_skill "$(dirname "$hm_config")/skills/myboard" hermes || return 1
 	[ "$DRY_RUN" = 0 ] || hm_result="would connect"
-	next_step "Hermes asks once before it runs MyBoard's hook: start hermes in a terminal and answer y at \"Allow this hook to run?\". hermes -z, cron and the gateway never ask, so they capture nothing until you have."
+	next_step "Approve MyBoard's hook once in Hermes: start hermes in a terminal and answer y when it asks \"Allow this hook to run?\". Hermes runs no new hook until you do, hermes -z, cron and the gateway never ask, and MyBoard does not approve it for you."
 	row hermes yes "$hm_action" "$hm_result"
 	return "$hm_status"
 }

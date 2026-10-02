@@ -35,6 +35,8 @@ check() {
   if "$@"; then pass "$what"; else fail "$what"; fi
 }
 has() { case $1 in *"$2"*) return 0 ;; esac; return 1; }
+# in_next OUTPUT PATTERN: a line of the installer's final "Next:" block matches the grep PATTERN
+in_next() { printf '%s\n' "$1" | sed -n '/^Next:$/,$p' | grep -q -- "$2"; }
 lines() { grep -c -x -F -- "$2" "$1" 2>/dev/null; }
 mode() { ls -ld "$1" | cut -c1-10; }
 section() { printf '\n== %s\n' "$1"; }
@@ -185,8 +187,27 @@ check "TERM while waiting on the board still prints {} and exits 0" \
 before=$(wc -l < "$RUN/board.log")
 { printf '{"prompt":"'; head -c 300000 /dev/zero | tr '\0' 'a'; printf '"}'; } > "$RUN/big.json"
 hook /bin/sh "$HH" "" prompt cursor < "$RUN/big.json"
-check "a payload over 256 KB is not sent: {} and exit 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
+check "a cursor payload over 256 KB is not sent: {} and exit 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
 check "... and nothing reached the board" test "$(wc -l < "$RUN/board.log")" -eq "$before"
+check "... and says which cap it hit" has "$ERR" "over 256 KB"
+
+# Hermes sends the whole conversation on every turn, so its cap is 8 MB.
+{ printf '{"hook_event_name":"pre_llm_call","extra":{"user_message":"hi","conversation_history":[{"role":"user","content":"'; head -c 300000 /dev/zero | tr '\0' 'b'; printf '"}]}}\n'; } > "$RUN/big-hermes.json"
+for hsh in /bin/sh /bin/dash; do
+  [ -x "$hsh" ] || continue
+  before=$(wc -l < "$RUN/board.log")
+  hook "$hsh" "$HH" "" prompt hermes < "$RUN/big-hermes.json"
+  check "[$hsh] a hermes payload over 256 KB is sent, byte for byte, and the answer passes through" \
+    sh -c '[ "$(($(wc -l < "$1") - $2))" = 1 ] && cmp -s "$3" "$4" && printf "%s" "$5" | grep -q "stub ok" && [ "$6" -eq 0 ]' \
+    sh "$RUN/board.log" "$before" "$RUN/lastbody" "$RUN/big-hermes.json" "$OUT" "$CODE"
+done
+{ printf '{"extra":{"conversation_history":"'; head -c 8400000 /dev/zero | tr '\0' 'c'; printf '"}}'; } > "$RUN/huge-hermes.json"
+before=$(wc -l < "$RUN/board.log")
+hook /bin/sh "$HH" "" prompt hermes < "$RUN/huge-hermes.json"
+check "a hermes payload over 8 MB is not sent: {} and exit 0, saying so" \
+  sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ] && [ "$(wc -l < "$3")" -eq "$4" ] && printf "%s" "$5" | grep -q "over 8 MB"' \
+  sh "$OUT" "$CODE" "$RUN/board.log" "$before" "$ERR"
+rm -f "$RUN/huge-hermes.json" "$RUN/lastbody"
 
 mkdir -p "$RUN/no-credentials"
 hook /bin/sh "$RUN/no-credentials" "" prompt cursor < "$RUN/payload.json"
@@ -528,6 +549,8 @@ check "codex: plugin add myboard@myboard" test "$(lines "$RUN/stub-codex.log" "c
 check "codex: the table says installed" sh -c 'printf "%s\n" "$1" | grep -E -q "^codex +yes +plugin myboard@myboard +installed"' sh "$OUT"
 check "codex: next steps are codex mcp login myboard and trusting the hooks once" \
   sh -c 'printf "%s" "$1" | grep -q "codex mcp login myboard" && printf "%s" "$1" | grep -q "Trust all and continue"' sh "$OUT"
+check "codex: the final message tells the person to approve MyBoard's hooks once, at Codex's prompt" \
+  in_next "$OUT" "^Approve MyBoard's hooks once in Codex: .*\"Trust all and continue\" .*\"Hooks need review\""
 inst codex --yes --marketplace "$REPO" --only codex
 check "codex again: exits 0, adds nothing twice, and never upgrades a local marketplace" \
   sh -c '[ "$1" -eq 0 ] && [ "$(grep -c "plugin marketplace add" "$2")" = 1 ] && [ "$(grep -c "plugin add" "$2")" = 1 ] && ! grep -q upgrade "$2"' \
@@ -571,6 +594,7 @@ check "codex: a pre-release of a later version is accepted" test "$(lines "$RUN/
 
 inst codex-local --yes --local --token "$TOKEN" --marketplace "$REPO" --only codex
 check "codex local: plugin add myboard-local@myboard" test "$(lines "$RUN/stub-codex-local.log" "codex plugin add myboard-local@myboard")" = 1
+check "codex local: the final message asks for the approval too" in_next "$OUT" "^Approve MyBoard's hooks once in Codex: "
 check "codex local: no sign-in step, the token comes from the credentials" \
   sh -c '! printf "%s" "$1" | grep -q "codex mcp login" && printf "%s" "$1" | grep -q "credentials"' sh "$OUT"
 
@@ -622,6 +646,8 @@ check "hermes: the skill is in ~/.hermes/skills/myboard" cmp -s "$HH2/.hermes/sk
 check "hermes: config.yaml gets a safety copy before Hermes rewrites it" \
   sh -c 'set -- "$1"/config.yaml.*.bak; [ $# -eq 1 ] && grep -q "my own config" "$1"' sh "$HH2/.hermes"
 check "hermes: says Hermes asks once before it runs the hook" has "$OUT" "Allow this hook to run?"
+check "hermes: the final message tells the person to approve MyBoard's hook once, at Hermes's question" \
+  in_next "$OUT" "^Approve MyBoard's hook once in Hermes: .*answer y .*\"Allow this hook to run?\""
 inst hermes --yes --only hermes
 check "hermes again: exits 0 and sets nothing twice" \
   sh -c '[ "$1" -eq 0 ] && [ "$(grep -c "config set mcp_servers.myboard" "$2")" = 1 ] && [ "$(grep -c "config set hooks.pre_llm_call" "$2")" = 1 ]' sh "$CODE" "$RUN/stub-hermes.log"
