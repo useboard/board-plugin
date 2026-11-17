@@ -329,7 +329,12 @@ printf 'claude %s\n' "$*" >> "$STUB_LOG"
 # With $STUB_STATE/slow holding the start of a command line, that command takes 3 s, after
 # writing $STUB_STATE/slow-started: time to interrupt the installer while it runs.
 if [ -f "$STUB_STATE/slow" ]; then
-  case "$*" in "$(cat "$STUB_STATE/slow")"*) mkdir -p "$STUB_STATE"; : > "$STUB_STATE/slow-started"; sleep 3 ;; esac
+  case "$*" in "$(cat "$STUB_STATE/slow")"*) mkdir -p "$STUB_STATE"; printf '%s' $$ > "$STUB_STATE/slow-started"; sleep 3 ;; esac
+fi
+# With $STUB_STATE/fail-once holding the start of a command line, that command fails, doing
+# nothing, the first time only.
+if [ -f "$STUB_STATE/fail-once" ]; then
+  case "$*" in "$(cat "$STUB_STATE/fail-once")"*) rm -f "$STUB_STATE/fail-once"; echo "stub: failed this once" >&2; exit 1 ;; esac
 fi
 S=$STUB_STATE
 T=$(printf '\t')
@@ -377,6 +382,9 @@ case "$*" in
   "plugin uninstall "*" --scope user") keep "$3" user "$S/plugins"; echo "uninstalled $3" ;;
   *) echo "stub claude: unexpected: $*" >&2; exit 2 ;;
 esac
+# With $STUB_STATE/fail-after holding the start of a command line, that command does its work,
+# then exits 1.
+if [ -f "$S/fail-after" ]; then case "$*" in "$(cat "$S/fail-after")"*) echo "stub claude: failed after all" >&2; exit 1 ;; esac; fi
 EOF
 cat > "$STUBS/codex" <<'EOF'
 #!/bin/sh
@@ -388,7 +396,12 @@ printf 'codex %s\n' "$*" >> "$STUB_LOG"
 # With $STUB_STATE/slow holding the start of a command line, that command takes 3 s, after
 # writing $STUB_STATE/slow-started: time to interrupt the installer while it runs.
 if [ -f "$STUB_STATE/slow" ]; then
-  case "$*" in "$(cat "$STUB_STATE/slow")"*) mkdir -p "$STUB_STATE"; : > "$STUB_STATE/slow-started"; sleep 3 ;; esac
+  case "$*" in "$(cat "$STUB_STATE/slow")"*) mkdir -p "$STUB_STATE"; printf '%s' $$ > "$STUB_STATE/slow-started"; sleep 3 ;; esac
+fi
+# With $STUB_STATE/fail-once holding the start of a command line, that command fails, doing
+# nothing, the first time only.
+if [ -f "$STUB_STATE/fail-once" ]; then
+  case "$*" in "$(cat "$STUB_STATE/fail-once")"*) rm -f "$STUB_STATE/fail-once"; echo "stub: failed this once" >&2; exit 1 ;; esac
 fi
 S=$STUB_STATE
 T=$(printf '\t')
@@ -459,6 +472,9 @@ case "$*" in
     fi ;;
   *) echo "stub codex: unexpected: $*" >&2; exit 2 ;;
 esac
+# With $STUB_STATE/fail-after holding the start of a command line, that command does its work,
+# then exits 1.
+if [ -f "$S/fail-after" ]; then case "$*" in "$(cat "$S/fail-after")"*) echo "stub codex: failed after all" >&2; exit 1 ;; esac; fi
 EOF
 NODE_BIN=$(command -v node)
 { printf '#!%s\n' "$NODE_BIN"; cat <<'EOF'; } > "$STUBS/hermes"
@@ -471,7 +487,7 @@ fs.appendFileSync(process.env.STUB_LOG, `hermes ${args.join(' ')}\n`)
 const slowFile = `${process.env.STUB_STATE}/slow`
 if (fs.existsSync(slowFile) && args.join(' ').startsWith(fs.readFileSync(slowFile, 'utf8').replace(/\n$/, ''))) {
   fs.mkdirSync(process.env.STUB_STATE, { recursive: true })
-  fs.writeFileSync(`${process.env.STUB_STATE}/slow-started`, '')
+  fs.writeFileSync(`${process.env.STUB_STATE}/slow-started`, String(process.pid))
   require('child_process').execSync('sleep 3')
 }
 const home = process.env.HERMES_HOME || `${process.env.HOME}/.hermes`
@@ -528,25 +544,49 @@ inst() {
   printf '%s\n' "$OUT" >> "$SEEN.install"
 }
 seed() { mkdir -p "$RUN/stub-$1"; printf '%s\n' "$3" >> "$RUN/stub-$1/$2"; }
+# A slow mv, first on PATH for inst_term with SLOWFILE=slow-mv: a rename onto a path holding the
+# text in $STUB_STATE/slow-mv is made, then takes 3 s, so an interrupt lands between an edit and
+# its record.
+MVBIN=$RUN/mvbin
+mkdir -p "$MVBIN"
+cat > "$MVBIN/mv" <<'EOF'
+#!/bin/sh
+for last; do :; done
+/bin/mv "$@" || exit
+if [ -f "$STUB_STATE/slow-mv" ]; then
+  case $last in *"$(cat "$STUB_STATE/slow-mv")"*) printf '%s' $$ > "$STUB_STATE/slow-started"; sleep 3 ;; esac
+fi
+exit 0
+EOF
+chmod +x "$MVBIN/mv"
 # inst_term NAME SLOW ARGS...: inst, with the stub command that starts with SLOW taking 3 s and a
-# TERM sent to the installer while it runs
+# TERM sent to the installer while it runs. With SLOWFILE=slow-mv set, it slows the mv above
+# instead; with KILLTOO=1 set, the TERM goes to the slow command as well, as Ctrl-C goes to the
+# whole process group. (Set them on lines of their own: sh keeps an assignment made before a
+# function's name after the call.)
 inst_term() {
   itname=$1
-  printf '%s' "$2" > "$RUN/stub-$itname/slow" 2>/dev/null || { mkdir -p "$RUN/stub-$itname"; printf '%s' "$2" > "$RUN/stub-$itname/slow"; }
+  mkdir -p "$RUN/stub-$itname"
+  printf '%s' "$2" > "$RUN/stub-$itname/${SLOWFILE:-slow}"
   shift 2
   mkdir -p "$RUN/homes/$itname"
-  env -i PATH="${IPATH:-$STUBS:/usr/bin:/bin:/usr/sbin:/sbin}" HOME="$RUN/homes/$itname" \
+  itpath=${IPATH:-$STUBS:/usr/bin:/bin:/usr/sbin:/sbin}
+  [ "${SLOWFILE:-slow}" != slow-mv ] || itpath=$MVBIN:$itpath
+  env -i PATH="$itpath" HOME="$RUN/homes/$itname" \
     STUB_LOG="$RUN/stub-$itname.log" STUB_STATE="$RUN/stub-$itname" "$ISH" "${IINSTALL:-$INSTALL}" "$@" > "$RUN/i.out" 2>&1 &
   itpid=$!
   itwait=0
-  while [ ! -e "$RUN/stub-$itname/slow-started" ] && [ "$itwait" -lt 100 ]; do sleep 0.1; itwait=$((itwait + 1)); done
+  while [ ! -s "$RUN/stub-$itname/slow-started" ] && [ "$itwait" -lt 100 ]; do sleep 0.1; itwait=$((itwait + 1)); done
   kill -TERM "$itpid"
+  [ -z "${KILLTOO:-}" ] || kill -TERM "$(cat "$RUN/stub-$itname/slow-started")"
   wait "$itpid"
   CODE=$?
   OUT=$(cat "$RUN/i.out")
   printf '%s\n' "$OUT" >> "$SEEN.install"
-  rm -f "$RUN/stub-$itname/slow" "$RUN/stub-$itname/slow-started"
+  rm -f "$RUN/stub-$itname/slow" "$RUN/stub-$itname/slow-mv" "$RUN/stub-$itname/slow-started"
 }
+SLOWFILE=
+KILLTOO=
 snapshot() { (cd "$1" && find . -print | sort | while IFS= read -r f; do [ -f "$f" ] && cksum < "$f"; echo "$f"; done); }
 TTY_ANSWER=
 IHOME=
@@ -1410,6 +1450,86 @@ inst cc-theirs --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code
 inst cc-theirs --yes --uninstall
 check "... but one the person installed from a marketplace they added stays theirs: uninstall leaves both" \
   sh -c 'grep -q "^myboard@myboard" "$1/plugins" && grep -q "^myboard" "$1/marketplaces" && ! grep -q "plugin uninstall" "$2"' sh "$RUN/stub-cc-theirs" "$RUN/stub-cc-theirs.log"
+
+# An edit that lands with no record would be beyond --uninstall: hooks left naming the hook.sh it
+# deletes (the A1b review, item 1). An interrupt between an edit and its record puts it back.
+mkdir -p "$RUN/homes/cu-term/.cursor"
+printf '{\n  "version": 1,\n  "hooks": {}\n}\n' > "$RUN/homes/cu-term/.cursor/hooks.json"
+cp "$RUN/homes/cu-term/.cursor/hooks.json" "$RUN/cu-term.hooks"
+SLOWFILE=slow-mv
+inst_term cu-term "/.cursor/hooks.json" --yes --token "$TOKEN" --only cursor
+SLOWFILE=
+check "merge_json: TERM between the edit of Cursor's hooks.json and its record: the file is back as it was, with no safety copy, and nothing of it on record" \
+  sh -c '[ "$1" = 130 ] && cmp -s "$2" "$3" && ! grep -q "hooks.json" "$4" && [ -z "$(find "$5" -name "hooks.json.*" -print)" ]' \
+  sh "$CODE" "$RUN/homes/cu-term/.cursor/hooks.json" "$RUN/cu-term.hooks" "$RUN/homes/cu-term/.myboard/installed" "$RUN/homes/cu-term/.cursor"
+inst cu-term --yes --uninstall
+check "... and uninstall leaves no hook naming the hook.sh it deletes" \
+  sh -c '[ "$1" -eq 0 ] && ! grep -q "hook.sh" "$2" && [ ! -e "$3" ]' sh "$CODE" "$RUN/homes/cu-term/.cursor/hooks.json" "$RUN/homes/cu-term/.myboard/hook.sh"
+
+mkdir -p "$RUN/homes/wf-term/.cursor"
+SLOWFILE=slow-mv
+inst_term wf-term "/.cursor/rules/myboard.mdc" --yes --token "$TOKEN" --only cursor
+SLOWFILE=
+check "write_file: TERM between writing Cursor's rule and its record: the rule is gone again, and not on record" \
+  sh -c '[ "$1" = 130 ] && [ ! -e "$2" ] && ! grep -q "myboard.mdc" "$3"' sh "$CODE" "$RUN/homes/wf-term/.cursor/rules/myboard.mdc" "$RUN/homes/wf-term/.myboard/installed"
+
+mkdir -p "$RUN/homes/mb-term/.hermes"
+printf 'OTHER=1\n' > "$RUN/homes/mb-term/.hermes/.env"
+cp "$RUN/homes/mb-term/.hermes/.env" "$RUN/mb-term.env"
+SLOWFILE=slow-mv
+inst_term mb-term "/.hermes/.env" --yes --token "$TOKEN" --only hermes
+SLOWFILE=
+check "marker_block: TERM between the block in Hermes's .env and its record: .env is back as it was, with no safety copy, and nothing on record" \
+  sh -c '[ "$1" = 130 ] && cmp -s "$2" "$3" && ! grep -q "block" "$4" && [ -z "$(find "$5" -name ".env.*" -print)" ]' \
+  sh "$CODE" "$RUN/homes/mb-term/.hermes/.env" "$RUN/mb-term.env" "$RUN/homes/mb-term/.myboard/installed" "$RUN/homes/mb-term/.hermes"
+inst mb-term --yes --token "$TOKEN" --only hermes
+check "... and a run again writes it, on record" sh -c '[ "$1" -eq 0 ] && grep -q "block" "$2"' sh "$CODE" "$RUN/homes/mb-term/.myboard/installed"
+
+# Ctrl-C reaches the whole process group, so the app's command can die before it does anything
+# (the A1b review, item 2): its line goes, and a plugin the person installs later is theirs.
+KILLTOO=1
+inst_term cx-killed "plugin add" --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+KILLTOO=
+check "Codex: TERM to the installer and to plugin add, before it added anything: the plugin is not on record" \
+  sh -c '[ "$1" = 130 ] && [ ! -s "$2/codex-plugins" ] && ! grep -q "codex-plugin" "$3"' sh "$CODE" "$RUN/stub-cx-killed" "$RUN/homes/cx-killed/.myboard/installed"
+seed cx-killed codex-plugins "myboard@myboard${TAB}true"
+inst cx-killed --yes --uninstall
+check "... so the plugin the person then installs is theirs: uninstall leaves it, and the marketplace it came from" \
+  sh -c 'grep -q "^myboard@myboard" "$1/codex-plugins" && grep -q "^myboard" "$1/codex-markets" && ! grep -q "codex plugin remove\|marketplace remove" "$2"' sh "$RUN/stub-cx-killed" "$RUN/stub-cx-killed.log"
+
+# A command that does its work and then exits 1 (the A1b review, item 3): its line stays.
+seed cx-fails fail-after "plugin add"
+inst cx-fails --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+check "Codex: plugin add that adds the plugin, then exits 1: reported, and the plugin stays on record" \
+  sh -c '[ "$1" -ne 0 ] && grep -q "^myboard@myboard" "$2/codex-plugins" && grep -q "codex-plugin" "$3"' sh "$CODE" "$RUN/stub-cx-fails" "$RUN/homes/cx-fails/.myboard/installed"
+rm -f "$RUN/stub-cx-fails/fail-after"
+inst cx-fails --yes --uninstall
+check "... so uninstall removes it" sh -c '[ "$1" -eq 0 ] && [ ! -s "$2/codex-plugins" ]' sh "$CODE" "$RUN/stub-cx-fails"
+seed cc-fails fail-after "plugin install"
+inst cc-fails --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code
+rm -f "$RUN/stub-cc-fails/fail-after"
+inst cc-fails --yes --uninstall
+check "Claude Code: the same for plugin install" sh -c '[ ! -s "$1/plugins" ]' sh "$RUN/stub-cc-fails"
+
+# A plugin remove that fails during uninstall leaves MyBoard's own plugin installed (the A1c
+# review): the marketplace it came from stays on record with it, so the next uninstall finishes.
+inst cx-rmfail --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+seed cx-rmfail fail-once "plugin remove"
+inst cx-rmfail --yes --uninstall
+check "Codex: plugin remove fails during uninstall: it says so, and the plugin and its marketplace stay, both on record" \
+  sh -c '[ "$1" -ne 0 ] && grep -q "^myboard@myboard" "$2/codex-plugins" && grep -q "^myboard" "$2/codex-markets" && grep -q "codex-plugin" "$3" && grep -q "codex-marketplace" "$3"' \
+  sh "$CODE" "$RUN/stub-cx-rmfail" "$RUN/homes/cx-rmfail/.myboard/installed"
+inst cx-rmfail --yes --uninstall
+check "... and a second uninstall leaves no plugin, no marketplace and no record" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -s "$2/codex-plugins" ] && [ ! -s "$2/codex-markets" ] && [ ! -e "$3" ]' \
+  sh "$CODE" "$RUN/stub-cx-rmfail" "$RUN/homes/cx-rmfail/.myboard/installed"
+inst cc-rmfail --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code
+seed cc-rmfail fail-once "plugin uninstall"
+inst cc-rmfail --yes --uninstall
+inst cc-rmfail --yes --uninstall
+check "Claude Code: the same, after a plugin uninstall that failed once" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -s "$2/plugins" ] && [ ! -s "$2/marketplaces" ] && [ ! -e "$3" ]' \
+  sh "$CODE" "$RUN/stub-cc-rmfail" "$RUN/homes/cc-rmfail/.myboard/installed"
 
 # ------------------------------------------------------------------------ install.sh helpers
 section "install.sh helpers"

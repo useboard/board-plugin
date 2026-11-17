@@ -144,6 +144,7 @@ PENDING=
 ACT_KIND=
 ACT_TARGET=
 ACT_STARTED=0
+ACT_DATA=
 ACT_PREV=
 RESTORE_FROM=
 RESTORE_TO=
@@ -183,9 +184,12 @@ act() {
 # app (Claude Code, Codex, Hermes), with what it does recorded BEFORE it runs. A shell runs its
 # trap for TERM or INT only once the command has ended, and by then the command may well have
 # done its work, so recording it afterwards could leave it done and on no record, beyond the
-# reach of --uninstall. When the command fails, or the interrupt comes before it started
-# (on_signal), the record goes back to what it was: the line it replaced, or none. A line whose
-# command never finished is for --uninstall to find undone, which it takes as done (undo_line).
+# reach of --uninstall. The record goes back to what it was (the line it replaced, or none) when
+# the interrupt comes before the command started, and when the command failed or was stopped
+# and the app says its work is not there (act_landed): Ctrl-C reaches the whole process group,
+# so the command may be stopped before it did anything, and one may do its work, then exit 1.
+# A line whose command never finished is for --uninstall to find undone, which it takes as done
+# (undo_line).
 act_recorded() {
 	ar_app=$1 ar_kind=$2 ar_target=$3 ar_safety=$4 ar_data=$5
 	shift 6
@@ -198,15 +202,36 @@ act_recorded() {
 		ACT_PREV=$(record_get "$ar_kind" "$ar_target" 1)$TAB$(record_get "$ar_kind" "$ar_target" 4)$TAB$(record_get "$ar_kind" "$ar_target" 5)
 	fi
 	record "$ar_app" "$ar_kind" "$ar_target" "$ar_safety" "$ar_data" || return 1
-	ACT_KIND=$ar_kind ACT_TARGET=$ar_target ACT_STARTED=0
+	ACT_KIND=$ar_kind ACT_TARGET=$ar_target ACT_DATA=$ar_data ACT_STARTED=0
 	say "  + $1"
 	shift
 	ACT_STARTED=1
 	"$@" < /dev/null
 	ar_status=$?
-	[ "$ar_status" -eq 0 ] || act_unrecord
+	if [ "$ar_status" -ne 0 ]; then
+		if act_landed; then
+			warn "the command failed, but its work is there, so it stays on record for --uninstall"
+		else
+			act_unrecord
+		fi
+	fi
 	ACT_KIND= ACT_TARGET=
 	return "$ar_status"
+}
+
+# act_landed: is the work of the command act_recorded runs (ACT_KIND, ACT_TARGET, ACT_DATA) there?
+# Fails when it is not, or when the app could not say.
+act_landed() {
+	case $ACT_KIND in
+		claude-plugin) app_has claude plugin "$ACT_TARGET" ;;
+		claude-enabled) app_has claude on "$ACT_TARGET" ;;
+		claude-marketplace) app_has claude marketplace "$ACT_TARGET" ;;
+		codex-plugin) app_has codex plugin "$ACT_TARGET" ;;
+		codex-marketplace) app_has codex marketplace "$ACT_TARGET" ;;
+		hermes-mcp) [ "$(hermes_get mcp_servers.myboard.url)" = "$(json_quote "$ACT_DATA")" ] ;;
+		hermes-hook) hermes_hook_rows | grep -q -x -F -- "$ACT_DATA" ;;
+		*) return 1 ;;
+	esac
 }
 
 # act_unrecord: put the record line act_recorded wrote for ACT_KIND and ACT_TARGET back as it was
@@ -230,7 +255,11 @@ pending_done() {
 }
 on_signal() {
 	[ -z "$ECHO_OFF" ] || stty echo <&4 2> /dev/null
-	[ -z "$ACT_KIND" ] || [ "$ACT_STARTED" = 1 ] || act_unrecord
+	# A command stopped with the installer (Ctrl-C reaches the whole process group) may have done
+	# nothing: its line goes unless the app says its work is there.
+	if [ -n "$ACT_KIND" ]; then
+		[ "$ACT_STARTED" = 1 ] && act_landed || act_unrecord
+	fi
 	if [ -n "$RESTORE_TO" ]; then
 		if [ -n "$RESTORE_FROM" ]; then mv -f "$RESTORE_FROM" "$RESTORE_TO"; else rm -f "$RESTORE_TO"; fi
 	fi
@@ -253,6 +282,45 @@ restore_set() {
 restore_clear() {
 	RESTORE_FROM=
 	RESTORE_TO=
+}
+
+# guard_edit TARGET: before commit_file replaces TARGET, keep a copy of it (or note that it is
+# new), so that until guard_done an interrupt puts it back: an edit that landed but is not yet on
+# record would be beyond --uninstall (hooks left naming the hook.sh it deletes, say).
+#   guard_landed  after commit_file: a safety copy it took just now goes too, if the edit does
+#   guard_undo    put TARGET back now, as an interrupt would
+#   guard_done    the record is written, or the edit put back: stop guarding
+guard_edit() {
+	GUARD_ORIG=$1.myboard-orig.$$
+	GUARD_BEFORE=$(safety_of "$1")
+	GUARD_SAFETY=
+	if [ -e "$1" ]; then
+		pending_add "$GUARD_ORIG"
+		if ! cp -p "$1" "$GUARD_ORIG"; then
+			rm -f "$GUARD_ORIG"
+			pending_done "$GUARD_ORIG"
+			return 1
+		fi
+		restore_set "$GUARD_ORIG" "$1"
+	else
+		restore_set "" "$1"
+	fi
+}
+guard_landed() {
+	[ "$SAFETY" = "$GUARD_BEFORE" ] || [ "$SAFETY" = - ] || {
+		GUARD_SAFETY=$SAFETY
+		pending_add "$SAFETY"
+	}
+}
+guard_undo() {
+	if [ -n "$RESTORE_FROM" ]; then mv -f "$RESTORE_FROM" "$RESTORE_TO"; else rm -f "$RESTORE_TO"; fi
+	[ -z "$GUARD_SAFETY" ] || rm -f "$GUARD_SAFETY"
+}
+guard_done() {
+	restore_clear
+	rm -f "$GUARD_ORIG"
+	pending_done "$GUARD_ORIG"
+	[ -z "$GUARD_SAFETY" ] || pending_done "$GUARD_SAFETY"
 }
 
 # resolve_path PATH: PATH with its symbolic links followed, so that a file is edited where it
@@ -413,11 +481,27 @@ write_file() {
 	if [ -e "$wf_target" ] && [ -n "$wf_sum" ] && [ "$wf_sum" != - ] && [ "$(checksum "$wf_target")" = "$wf_sum" ]; then
 		wf_copy=never
 	fi
-	commit_file "$wf_tmp" "$wf_target" "$wf_copy" || {
+	guard_edit "$wf_target" || {
+		rm -f "$wf_tmp"
+		pending_done "$wf_tmp"
 		warn "could not write $1"
 		return 1
 	}
-	record "$3" file "$wf_target" "$SAFETY" "$(checksum "$wf_target")" && say "  wrote $1"
+	commit_file "$wf_tmp" "$wf_target" "$wf_copy" || {
+		guard_done
+		warn "could not write $1"
+		return 1
+	}
+	guard_landed
+	if record "$3" file "$wf_target" "$SAFETY" "$(checksum "$wf_target")"; then
+		guard_done
+		say "  wrote $1"
+		return 0
+	fi
+	guard_undo
+	guard_done
+	warn "could not record $1, so it is back as it was"
+	return 1
 }
 
 node_works() { have node && with_timeout 10 node -e 0; }
@@ -536,12 +620,29 @@ merge_json() {
 			return 1
 			;;
 	esac
-	commit_file "$mj_tmp" "$mj_target" first || {
+	guard_edit "$mj_target" || {
+		rm -f "$mj_tmp"
+		pending_done "$mj_tmp"
 		warn "could not write $mj_file"
 		return 1
 	}
-	[ "$mj_new" = 0 ] || record "$mj_app" newfile "$mj_target" || return 1
-	record "$mj_app" json "$mj_target" "$SAFETY" "${mj_answer#changed }" && say "  merged MyBoard's settings into $mj_file"
+	commit_file "$mj_tmp" "$mj_target" first || {
+		guard_done
+		warn "could not write $mj_file"
+		return 1
+	}
+	guard_landed
+	if { [ "$mj_new" = 0 ] || record "$mj_app" newfile "$mj_target"; } &&
+		record "$mj_app" json "$mj_target" "$SAFETY" "${mj_answer#changed }"; then
+		guard_done
+		say "  merged MyBoard's settings into $mj_file"
+		return 0
+	fi
+	guard_undo
+	guard_done
+	[ "$mj_new" = 0 ] || record_drop newfile "$mj_target"
+	warn "could not record the edit of $mj_file, so it is back as it was"
+	return 1
 }
 
 # block_state FILE START END: none, one (one START line before one END line) or bad
@@ -621,12 +722,29 @@ marker_block() {
 		say "  $mb_file already has the MyBoard block"
 		return 0
 	fi
-	commit_file "$mb_tmp" "$mb_target" first || {
+	guard_edit "$mb_target" || {
+		rm -f "$mb_tmp"
+		pending_done "$mb_tmp"
 		warn "could not write $mb_file"
 		return 1
 	}
-	[ "$mb_new" = 0 ] || record "$mb_app" newfile "$mb_target" || return 1
-	record "$mb_app" block "$mb_target" "$SAFETY" "$mb_start$US$mb_end" && say "  wrote the MyBoard block in $mb_file"
+	commit_file "$mb_tmp" "$mb_target" first || {
+		guard_done
+		warn "could not write $mb_file"
+		return 1
+	}
+	guard_landed
+	if { [ "$mb_new" = 0 ] || record "$mb_app" newfile "$mb_target"; } &&
+		record "$mb_app" block "$mb_target" "$SAFETY" "$mb_start$US$mb_end"; then
+		guard_done
+		say "  wrote the MyBoard block in $mb_file"
+		return 0
+	fi
+	guard_undo
+	guard_done
+	[ "$mb_new" = 0 ] || record_drop newfile "$mb_target"
+	warn "could not record the block in $mb_file, so it is back as it was"
+	return 1
 }
 
 # hook_command EVENT CLIENT: the hook as one command line, for configs that take a string. It
@@ -2170,13 +2288,36 @@ undo_app() {
 	act "$@"
 }
 
+# undo_market APP NAME DESCRIPTION CMD...: undo_app for the marketplace NAME MyBoard added, unless
+# a MyBoard plugin is still installed from it once MyBoard's own are taken back (the plugin lines
+# are newer, so they are undone first). One on no record is the person's, and removing the
+# marketplace would take it away too (Codex 0.160.0 then lists it no more): the marketplace is
+# theirs now. One on record is MyBoard's, whose removal failed: the marketplace stays, and stays
+# on record, for the next --uninstall to finish.
+undo_market() {
+	um_app=$1 um_name=$2
+	shift 2
+	if [ "$DRY_RUN" = 0 ]; then
+		for um_id in myboard@$um_name myboard-local@$um_name; do
+			app_has "$um_app" plugin "$um_id" || continue
+			if [ -n "$(record_get "$um_app-plugin" "$um_id" 2)" ]; then
+				warn "kept the $um_name marketplace, on record: MyBoard's $um_id is still installed from it; run --uninstall again"
+				return 1
+			fi
+			say "  kept the $um_name marketplace: $um_id, installed from it, is not MyBoard's"
+			return 0
+		done
+	fi
+	undo_app "$um_app" marketplace "$um_name" "$@"
+}
+
 undo_line() { # APP KIND TARGET SAFETY DATA: take back one recorded line; 1 keeps it on record
 	case $2 in
 		claude-plugin) need_claude "$3" && undo_app claude plugin "$3" "claude plugin uninstall $3 --scope user" claude_cli plugin uninstall "$3" --scope user ;;
 		claude-enabled) need_claude "$3" && undo_app claude on "$3" "claude plugin disable $3 --scope user" claude_cli plugin disable "$3" --scope user ;;
-		claude-marketplace) need_claude "$3" && undo_app claude marketplace "$3" "claude plugin marketplace remove $3 --scope user" claude_cli plugin marketplace remove "$3" --scope user ;;
+		claude-marketplace) need_claude "$3" && undo_market claude "$3" "claude plugin marketplace remove $3 --scope user" claude_cli plugin marketplace remove "$3" --scope user ;;
 		codex-plugin) need_codex "$3" && undo_app codex plugin "$3" "codex plugin remove $3" codex_cli plugin remove "$3" ;;
-		codex-marketplace) need_codex "$3" && undo_app codex marketplace "$3" "codex plugin marketplace remove $3" codex_cli plugin marketplace remove "$3" ;;
+		codex-marketplace) need_codex "$3" && undo_market codex "$3" "codex plugin marketplace remove $3" codex_cli plugin marketplace remove "$3" ;;
 		codex-mcp) undo_codex_mcp "$3" "$4" "$5" ;;
 		hermes-mcp) undo_hermes_mcp "$3" "$4" "$5" ;;
 		hermes-hook) undo_hermes_hook "$3" "$4" "$5" ;;
