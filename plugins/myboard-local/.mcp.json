@@ -3,6 +3,9 @@
     "myboard": {
       "type": "http",
       "url": "http://127.0.0.1:4137/api/mcp",
+      "headers": {
+        "X-MyBoard-Entrypoint": "${CLAUDE_CODE_ENTRYPOINT:-}"
+      },
       "headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/scripts/token.sh\""
     }
   }

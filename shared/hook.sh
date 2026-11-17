@@ -8,26 +8,40 @@
 #
 # It reads the app's hook payload from stdin, byte for byte, POSTs it to
 # <origin>/api/agents/hook?event=<event>&client=<client>, and prints the board's answer when
-# the board answered 2xx with a JSON object, else {}. A payload is at most 256 KB, and the board
-# has 5 s to answer (2 s to connect). Hermes gets 8 MB and 9 s: it sends the whole conversation
-# every turn (the board reads only its last user turn), and allows its hook 10 s. It always
-# exits 0, even when stopped by TERM or HUP: a broken board must never break the app. A problem
-# is reported in one line on stderr, never with the token.
+# the board answered 2xx with a JSON object. Otherwise it prints {}, except to Cursor's prompt
+# hook (beforeSubmitPrompt), which gets {"continue":true}: Cursor documents no {} answer there.
+# A payload is at most 256 KB, and the board has 5 s to answer (2 s to connect). Hermes gets
+# 8 MB and 9 s: it sends the whole conversation every turn (the board reads only its last user
+# turn), and allows its hook 10 s. It always exits 0, and answers at once when stopped by TERM or
+# HUP, stopping curl first: a broken board must never break the app. A problem is reported in one
+# line on stderr, never with the token.
 #
 # The origin and token come from ${MYBOARD_HOME:-~/.myboard}/credentials, which install.sh
 # writes: {"origin":"https://…","token":"fb_…"}. MYBOARD_ORIGIN overrides the origin only.
-# The token reaches curl in a private config file (deleted as soon as curl returns), never on
-# its command line, so ps never shows it; curl -q keeps ~/.curlrc out of it.
+# The token reaches curl on its stdin, as a config line (-K -), so it is never on curl's command
+# line, where ps would show it, and never in a file; curl -q keeps ~/.curlrc out of it.
 
 LC_ALL=C
 export LC_ALL
 ANSWERED=0
+CURL_PID=
+case ${1:-}:${2:-} in
+  prompt:cursor) FALLBACK='{"continue":true}' ;;
+  *) FALLBACK='{}' ;;
+esac
 
+# reply_empty [WHY]: answer FALLBACK, unless an answer was printed already, and exit 0. A curl
+# still running is stopped first, so a TERM never leaves one behind.
 reply_empty() {
   [ -z "${1:-}" ] || printf '%s\n' "myboard hook: $1" >&2
+  if [ -n "$CURL_PID" ]; then
+    kill "$CURL_PID" 2> /dev/null
+    wait "$CURL_PID" 2> /dev/null # without 2> dash reports the kill: "Terminated: 15"
+    CURL_PID=
+  fi
   if [ "$ANSWERED" = 0 ]; then
     ANSWERED=1
-    printf '{}\n'
+    printf '%s\n' "$FALLBACK"
   fi
   exit 0
 }
@@ -88,23 +102,35 @@ command -v curl > /dev/null 2>&1 || reply_empty "curl is not installed"
 umask 077
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/myboard-hook.XXXXXX" 2> /dev/null) || reply_empty "cannot create a temporary directory"
 trap 'rm -rf "$tmp"' EXIT
-printf 'header = "authorization: Bearer %s"\n' "$token" > "$tmp/auth"
+printf '%s' "$payload" > "$tmp/payload" || reply_empty "cannot write the payload to $tmp"
 
-status=$(printf '%s' "$payload" | curl -q -sS --connect-timeout 2 --max-time "$MAX_TIME" -K "$tmp/auth" -X POST \
-  -H 'content-type: application/json' --data-binary @- -o "$tmp/body" -w '%{http_code}' \
-  "$origin/api/agents/hook?event=$1&client=$2" 2> "$tmp/error")
+# curl runs in the background and the shell waits for it: a shell runs a trap only once the
+# command in the foreground has ended, but `wait` gives way to it at once.
+printf 'header = "authorization: Bearer %s"\n' "$token" |
+  curl -q -sS --connect-timeout 2 --max-time "$MAX_TIME" -K - -X POST \
+    -H 'content-type: application/json' --data-binary @"$tmp/payload" -o "$tmp/body" -w '%{http_code}' \
+    "$origin/api/agents/hook?event=$1&client=$2" > "$tmp/status" 2> "$tmp/error" &
+CURL_PID=$!
+wait "$CURL_PID"
 sent=$?
-rm -f "$tmp/auth"
+CURL_PID=
 [ "$sent" -eq 0 ] || reply_empty "board not reached at $origin: $(head -n 1 "$tmp/error")"
+status=$(cat "$tmp/status" 2> /dev/null)
 case $status in
   2??) ;;
   *) reply_empty "board at $origin answered HTTP $status" ;;
 esac
 
+# The answer is printed whole when it starts, after blanks, with {. The blanks are cut with
+# parameter expansion, not a pipe that stops reading early: with SIGPIPE ignored (above), the
+# command writing into such a pipe would complain on stderr.
 body=$(cat "$tmp/body" 2> /dev/null)
-case $(printf '%s' "$body" | tr -d ' \t\r\n' | head -c 1) in
+blanks=$(printf ' \t\r\nx')
+blanks=${blanks%x}
+lead=${body%%[!$blanks]*}
+case ${body#"$lead"} in
   '') reply_empty ;;
-  '{')
+  '{'*)
     ANSWERED=1
     printf '%s\n' "$body"
     ;;

@@ -5,6 +5,8 @@ prompt into the project of the folder you work in. The `myboard` skill has the f
 
 - If your context has no line starting `MyBoard — this folder files to`, call
   `board_open({folder: "<your working directory>"})` once, before any other board tool.
+- Then, at the start of every session, call `memory_recall()` with no arguments: the project's
+  shared memory, every fact in force, pinned first. Follow it.
 - File each request where it belongs (a question → ideas, something broken → bugs, work → tasks,
   a choice → decisions), then close it with `board_request_close`.
 - Read before you write: pass the `hash` from `board_read` as `base_hash` to `board_write`.

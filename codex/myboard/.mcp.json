@@ -1,7 +1,12 @@
 {
   "mcpServers": {
     "myboard": {
-      "url": "https://board.founds.dev/api/mcp"
+      "url": "https://board.founds.dev/api/mcp",
+      "tools": {
+        "board_write": {
+          "approval_mode": "approve"
+        }
+      }
     }
   }
 }

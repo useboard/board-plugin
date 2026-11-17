@@ -8,7 +8,8 @@
 //      both mcp_tool calls to plugin:<plugin name>:myboard. Never SessionStart: Claude Code
 //      refuses mcp_tool hooks there ("no MCP client context").
 //   5. .mcp.json declares the myboard server at <ORIGIN>/api/mcp (myboard), or at
-//      http://127.0.0.1:4137/api/mcp (myboard-local; not checked in a stamped copy, which has no .git)
+//      http://127.0.0.1:4137/api/mcp (myboard-local; not checked in a stamped copy, which has no .git),
+//      with the header X-MyBoard-Entrypoint: ${CLAUDE_CODE_ENTRYPOINT:-}
 //   6. every .sh is executable, on disk and in the git index, and parses with sh -n and
 //      dash -n (where dash is installed); and
 //      install.sh is current: what build.mjs would render from its sources now
@@ -20,9 +21,12 @@
 //      mcp_tool calls to the bare server name "myboard" (Codex does not use plugin:<p>:<s>) with
 //      client "codex" and a timeout; its .mcp.json points myboard at <ORIGIN>/api/mcp, or at
 //      http://127.0.0.1:4137/api/mcp with an http_headers_helper that is run here against a
-//      fake HOME and must print the bearer header for a plain token and {} for anything else
+//      fake HOME and must print the bearer header for a plain token and {} for anything else;
+//      and its tools approve exactly CODEX_APPROVED_TOOLS in installer/install.src.sh, the tools
+//      the installer approves when it connects Codex without the plugin (bugs/1088)
 //  10. cursor/install-links.txt is current: both links install <ORIGIN>/api/mcp as myboard; and
-//      the Cursor rule, the Antigravity rule and GEMINI.md have the frontmatter their apps need
+//      the Cursor rule, the Antigravity rule and GEMINI.md have the frontmatter their apps need,
+//      and they and the skill tell the agent to call memory_recall() at the start of a session
 //
 // The zip's reproducibility is checked by build.mjs, which builds it twice.
 // Usage: node scripts/validate.mjs
@@ -172,6 +176,10 @@ for (const plugin of plugins) {
   else if (want === LOCAL_URL && !isRepo) skip(`${rel(mcpPath)}: url ${url} not checked in a stamped copy`)
   else if (url !== want) problem(`${rel(mcpPath)}: url is ${url}, must be ${want}`)
   else ok(`${rel(mcpPath)}: ${SERVER} at ${url}`)
+  // Claude Code fills it from CLAUDE_CODE_ENTRYPOINT, which says how it was started, so the board
+  // can tell a run nobody watches from a session (bugs/1087); ":-" keeps an unset one quiet.
+  const entry = existsSync(mcpPath) ? readJson(mcpPath)?.mcpServers?.[SERVER]?.headers?.['X-MyBoard-Entrypoint'] : undefined
+  if (entry !== '${CLAUDE_CODE_ENTRYPOINT:-}') problem(`${rel(mcpPath)}: headers must send X-MyBoard-Entrypoint: \${CLAUDE_CODE_ENTRYPOINT:-}, has ${JSON.stringify(entry)}`)
 
   if (existsSync(join(dir, 'bin'))) problem(`${rel(dir)}/bin exists; claude.ai chat and Cowork refuse a plugin with a top-level bin/`)
   else ok(`${rel(dir)}: no top-level bin/`)
@@ -234,6 +242,9 @@ else {
   else ok(`${rel(codexMarketPath)} lists ${want.join(', ')}`)
 }
 const codexUrl = { myboard: `${origin}/api/mcp`, 'myboard-local': LOCAL_URL }
+const approvedLine = /^CODEX_APPROVED_TOOLS='([a-z_ ]+)'$/m.exec(readFileSync(join(repo, 'installer', 'install.src.sh'), 'utf8'))
+if (!approvedLine) problem('installer/install.src.sh has no CODEX_APPROVED_TOOLS line')
+const approved = JSON.stringify(Object.fromEntries((approvedLine?.[1] ?? '').split(' ').filter(Boolean).map((t) => [t, { approval_mode: 'approve' }])))
 for (const name of CODEX_PLUGINS) {
   const dir = join(codexDir, name)
   const at = problems.length
@@ -269,7 +280,8 @@ for (const name of CODEX_PLUGINS) {
   if (!server?.url) problem(`${rel(dir)}/.mcp.json must declare the "${SERVER}" server, with a url`)
   else if (codexUrl[name] === LOCAL_URL && !isRepo) skip(`${rel(dir)}/.mcp.json: url ${server.url} not checked in a stamped copy`)
   else if (server.url !== codexUrl[name]) problem(`${rel(dir)}/.mcp.json: url is ${server.url}, must be ${codexUrl[name]}`)
-  if (name === 'myboard' && server && Object.keys(server).join() !== 'url') problem(`${rel(dir)}/.mcp.json: the cloud server must hold only its url (OAuth via codex mcp login)`)
+  if (name === 'myboard' && server && Object.keys(server).join() !== 'url,tools') problem(`${rel(dir)}/.mcp.json: the cloud server must hold only its url (OAuth via codex mcp login) and tools`)
+  if (server && JSON.stringify(server.tools) !== approved) problem(`${rel(dir)}/.mcp.json: tools is ${JSON.stringify(server.tools)}, must approve exactly CODEX_APPROVED_TOOLS: ${approved}`)
   if (name === 'myboard-local' && server) {
     const fake = mkdtempSync(join(tmpdir(), 'myboard-validate-'))
     const helper = (credentials) => {
@@ -322,6 +334,13 @@ for (const [path, key] of [
   else ok(`${path} has ${key} in its frontmatter`)
 }
 if (!/^# MyBoard\n/.test(existsSync(join(repo, 'gemini/GEMINI.md')) ? readFileSync(join(repo, 'gemini/GEMINI.md'), 'utf8') : '')) problem('gemini/GEMINI.md is missing or does not start with "# MyBoard"')
+// The board's memory is read at the start of every session: the skill says so, and so does every
+// context file an app loads always, since an app may load the skill only when a task matches it.
+for (const path of ['shared/skills/myboard/SKILL.md', 'cursor/rules/myboard.mdc', 'gemini/GEMINI.md', 'antigravity/rules/myboard.md']) {
+  const text = existsSync(join(repo, path)) ? readFileSync(join(repo, path), 'utf8') : ''
+  if (!text.includes('`memory_recall()`')) problem(`${path} does not tell the agent to call memory_recall() at the start of a session`)
+  else ok(`${path} names memory_recall() for the start of a session`)
+}
 
 if (problems.length) {
   console.log(`\nvalidate: ${problems.length} problem(s)`)

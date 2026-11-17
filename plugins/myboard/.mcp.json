@@ -2,7 +2,10 @@
   "mcpServers": {
     "myboard": {
       "type": "http",
-      "url": "https://board.founds.dev/api/mcp"
+      "url": "https://board.founds.dev/api/mcp",
+      "headers": {
+        "X-MyBoard-Entrypoint": "${CLAUDE_CODE_ENTRYPOINT:-}"
+      }
     }
   }
 }

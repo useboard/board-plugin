@@ -49,7 +49,7 @@ jtrue() { node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[
 cat > "$RUN/board.js" <<'EOF'
 // The stub board: /json/ answers a JSON object (after leading blanks), /text/ HTML, /err/
 // HTTP 500 with a JSON body, /empty/ 204, /slow/ nothing for 8 s, /slow6/ a JSON object after
-// 6 s. Logs one line per request
+// 6 s, /big/ a JSON object of 100 KB. Logs one line per request
 // and keeps the last request body in lastbody.
 const http = require('http')
 const fs = require('fs')
@@ -76,6 +76,9 @@ http.createServer((req, res) => {
     } else if (route === 'empty') {
       res.writeHead(204)
       res.end()
+    } else if (route === 'big') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'b'.repeat(100000) } }))
     } else if (route === 'slow6') {
       setTimeout(() => {
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -197,22 +200,44 @@ for hsh in /bin/sh /bin/dash; do
   [ -x "$hsh" ] || continue
   check "[$hsh] a board that answers after 6 s: hermes, with 9 s, gets the answer" \
     test "$(cat "$RUN/slow6-${hsh##*/}-hermes.out")" = '{"late":"6s"}'
-  check "[$hsh] ... cursor, with 5 s, gets {}" test "$(cat "$RUN/slow6-${hsh##*/}-cursor.out")" = '{}'
+  check "[$hsh] ... cursor, with 5 s, gets {\"continue\":true}" test "$(cat "$RUN/slow6-${hsh##*/}-cursor.out")" = '{"continue":true}'
 done
 
-env -i PATH="$HOOKPATH" HOME="$HH" MYBOARD_ORIGIN="http://127.0.0.1:$PORT/slow" sh "$HOOK" prompt cursor < "$RUN/payload.json" > "$RUN/term.out" 2>/dev/null &
-term_pid=$!
-sleep 1
-kill -TERM "$term_pid"
-wait "$term_pid"
-term_code=$?
-check "TERM while waiting on the board still prints {} and exits 0" \
-  sh -c '[ "$(cat "$1")" = "{}" ] && [ "$2" -eq 0 ]' sh "$RUN/term.out" "$term_code"
+for hsh in /bin/sh /bin/dash; do
+  [ -x "$hsh" ] || continue
+  env -i PATH="$HOOKPATH" HOME="$HH" MYBOARD_ORIGIN="http://127.0.0.1:$PORT/slow" "$hsh" "$HOOK" prompt cursor < "$RUN/payload.json" > "$RUN/term.out" 2>/dev/null &
+  term_pid=$!
+  sleep 1
+  term_start=$(date +%s)
+  kill -TERM "$term_pid"
+  wait "$term_pid"
+  term_code=$?
+  term_took=$(($(date +%s) - term_start))
+  check "[$hsh] TERM while waiting on the board answers at once (took ${term_took}s), with cursor's {\"continue\":true}, exit 0" \
+    sh -c '[ "$(cat "$1")" = "{\"continue\":true}" ] && [ "$2" -eq 0 ] && [ "$3" -le 2 ]' sh "$RUN/term.out" "$term_code" "$term_took"
+  check "[$hsh] ... and leaves no curl behind" sh -c '! pgrep -f "127.0.0.1:$1/slow/api/agents/hook" > /dev/null' sh "$PORT"
+done
+
+# Cursor's beforeSubmitPrompt is not documented to take {}, so its prompt hook answers
+# {"continue":true} whenever hook.sh cannot get the board's answer; every other answer is {}.
+hook /bin/sh "$HH" "http://127.0.0.1:$DOWN" prompt cursor < "$RUN/payload.json"
+check "a board that is down: cursor's prompt hook gets {\"continue\":true}" test "$OUT" = '{"continue":true}'
+hook /bin/sh "$HH" "http://127.0.0.1:$DOWN" stop cursor < "$RUN/payload.json"
+check "... its stop hook gets {}" test "$OUT" = '{}'
+hook /bin/sh "$HH" "http://127.0.0.1:$DOWN" prompt gemini < "$RUN/payload.json"
+check "... and another app's prompt hook gets {}" test "$OUT" = '{}'
+
+for hsh in /bin/sh /bin/dash; do
+  [ -x "$hsh" ] || continue
+  hook "$hsh" "$HH" "http://127.0.0.1:$PORT/big" prompt gemini < "$RUN/payload.json"
+  check "[$hsh] a 100 KB answer passes through whole, with nothing on stderr" \
+    sh -c '[ "${#1}" -gt 100000 ] && printf "%s" "$1" | grep -q "bbbb\"}}\$" && [ -z "$2" ]' sh "$OUT" "$ERR"
+done
 
 before=$(wc -l < "$RUN/board.log")
 { printf '{"prompt":"'; head -c 300000 /dev/zero | tr '\0' 'a'; printf '"}'; } > "$RUN/big.json"
 hook /bin/sh "$HH" "" prompt cursor < "$RUN/big.json"
-check "a cursor payload over 256 KB is not sent: {} and exit 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
+check "a cursor payload over 256 KB is not sent: {\"continue\":true} and exit 0" sh -c '[ "$1" = "{\"continue\":true}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
 check "... and nothing reached the board" test "$(wc -l < "$RUN/board.log")" -eq "$before"
 check "... and says which cap it hit" has "$ERR" "over 256 KB"
 
@@ -236,8 +261,8 @@ rm -f "$RUN/huge-hermes.json" "$RUN/lastbody"
 
 mkdir -p "$RUN/no-credentials"
 hook /bin/sh "$RUN/no-credentials" "" prompt cursor < "$RUN/payload.json"
-check "no credentials file prints {} and exits 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
-env -i PATH="$HOOKPATH" sh "$HOOK" prompt cursor < "$RUN/payload.json" > "$RUN/h.out" 2> "$RUN/h.err"
+check "no credentials file: cursor's prompt gets {\"continue\":true}, exit 0" sh -c '[ "$1" = "{\"continue\":true}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
+env -i PATH="$HOOKPATH" sh "$HOOK" stop cursor < "$RUN/payload.json" > "$RUN/h.out" 2> "$RUN/h.err"
 check "neither HOME nor MYBOARD_HOME: {} and exit 0, saying so" \
   sh -c '[ "$(cat "$1")" = "{}" ] && [ "$2" -eq 0 ] && grep -q "neither HOME nor MYBOARD_HOME" "$3"' sh "$RUN/h.out" "$?" "$RUN/h.err"
 
@@ -246,30 +271,44 @@ check "an unknown event prints {} and exits 0" sh -c '[ "$1" = "{}" ] && [ "$2" 
 hook /bin/sh "$HH" "" prompt notepad < "$RUN/payload.json"
 check "an unknown client prints {} and exits 0" sh -c '[ "$1" = "{}" ] && [ "$2" -eq 0 ]' sh "$OUT" "$CODE"
 
-# A fake curl first on PATH: it keeps its argv, and a copy of the config file it is given.
+# A fake curl first on PATH: it keeps its argv and the config it is given (from stdin with -K -),
+# and looks for the token in every file beside the payload it reads.
 mkdir -p "$RUN/fakecurl"
 cat > "$RUN/fakecurl/curl" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$@" > "$CURL_LOG/argv"
+: > "$CURL_LOG/tmpscan"
 prev=
 out=/dev/null
+stdin_used=0
 for a; do
-  [ "$prev" = -K ] && cp "$a" "$CURL_LOG/config"
+  if [ "$prev" = -K ]; then
+    if [ "$a" = - ]; then cat > "$CURL_LOG/config"; stdin_used=1; else cp "$a" "$CURL_LOG/config"; fi
+  fi
+  if [ "$prev" = --data-binary ]; then
+    case $a in
+      @-) ;;
+      @*) cp "${a#@}" "$CURL_LOG/payload"; grep -rl Bearer "$(dirname "${a#@}")" > "$CURL_LOG/tmpscan" 2>/dev/null ;;
+    esac
+  fi
   [ "$prev" = -o ] && out=$a
   prev=$a
 done
-cat > /dev/null
+[ "$stdin_used" = 1 ] || cat > "$CURL_LOG/payload"
 printf '{"fake":true}' > "$out"
 printf '200'
 EOF
 chmod +x "$RUN/fakecurl/curl"
+# argv_after FILE FLAG: the argument that follows FLAG in the argv FILE
+argv_after() { grep -A1 -x -F -- "$2" "$1" | tail -n 1; }
 env -i PATH="$RUN/fakecurl:$HOOKPATH" HOME="$HH" CURL_LOG="$RUN/fakecurl" sh "$HOOK" prompt cursor < "$RUN/payload.json" > "$RUN/h.out" 2>&1
 check "curl gets -q first, so a ~/.curlrc cannot change the request" test "$(head -n 1 "$RUN/fakecurl/argv")" = -q
 check "curl gets --connect-timeout 2" sh -c 'grep -A1 -x -F -- --connect-timeout "$1" | tail -n 1 | grep -q -x 2' sh "$RUN/fakecurl/argv"
 check "the token is not in curl's argv" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$RUN/fakecurl/argv"
-check "... it is in the config file curl reads" grep -q "Bearer $TOKEN" "$RUN/fakecurl/config"
-# argv_after FILE FLAG: the argument that follows FLAG in the argv FILE
-argv_after() { grep -A1 -x -F -- "$2" "$1" | tail -n 1; }
+check "... it is in the config curl reads" grep -q "Bearer $TOKEN" "$RUN/fakecurl/config"
+check "... which curl reads from stdin (-K -), so no file ever holds the token" \
+  sh -c '[ "$1" = - ] && [ ! -s "$2" ]' sh "$(argv_after "$RUN/fakecurl/argv" -K)" "$RUN/fakecurl/tmpscan"
+check "... and the payload still arrives byte for byte" cmp -s "$RUN/fakecurl/payload" "$RUN/payload.json"
 check "curl gets --max-time 5 for cursor" test "$(argv_after "$RUN/fakecurl/argv" --max-time)" = 5
 env -i PATH="$RUN/fakecurl:$HOOKPATH" HOME="$HH" CURL_LOG="$RUN/fakecurl" sh "$HOOK" prompt hermes < "$RUN/payload.json" > "$RUN/h.out" 2>&1
 check "curl gets --max-time 9 for hermes, and still --connect-timeout 2" \
@@ -383,11 +422,21 @@ case "$*" in
     grep -q "^myboard$T" "$S/codex-markets" || { echo "Error: marketplace \`myboard\` is not configured" >&2; exit 1; }
     drop "$3" "$S/codex-plugins"; printf '%s\ttrue\n' "$3" >> "$S/codex-plugins"; echo "Installed $3" ;;
   "plugin remove "*) drop "$3" "$S/codex-plugins"; echo "Removed plugin $3" ;;
-  "mcp get myboard --json" | "mcp remove myboard")
+  "mcp get myboard --json" | "mcp remove myboard" | "mcp list --json")
     C=${CODEX_HOME:-$HOME/.codex}/config.toml
     # An inline mcp_servers table and a [mcp_servers.…] header cannot both be: Codex fails to load.
     if grep -q '^mcp_servers = {' "$C" 2>/dev/null && grep -q '^\[mcp_servers\.' "$C"; then
       echo "Error: failed to load config.toml: duplicate key mcp_servers" >&2; exit 1
+    fi
+    # Nor can a table be defined twice.
+    if [ "$(grep -c -x -F '[mcp_servers.myboard]' "$C" 2>/dev/null)" -gt 1 ]; then
+      echo "Error: failed to load config.toml: duplicate key myboard" >&2; exit 1
+    fi
+    [ "$2" != list ] || { echo '[]'; exit 0; }
+    # With codex-slow-get, the check of a table just written takes 3 s, time to interrupt it.
+    if [ "$2" = get ] && [ -f "$S/codex-slow-get" ] && grep -q '^\[mcp_servers\.myboard\]' "$C" 2>/dev/null; then
+      : > "$S/codex-slow-get-started"
+      sleep 3
     fi
     url=$(awk '/^\[/ { in_t = ($0 == "[mcp_servers.myboard]") } in_t && /^url = / { sub(/^url = "/, ""); sub(/"$/, ""); print }' "$C" 2>/dev/null)
     if [ "$2" = remove ]; then
@@ -943,8 +992,10 @@ printf 'model = "x"\n' > "$XH/config.toml"
 inst self-cx --yes --token "$TOKEN" --only codex
 check "self-hosted https: Codex gets no plugin, since it adds marketplaces only from git or a folder" \
   sh -c '[ "$1" -eq 0 ] && ! grep -q -E "plugin (marketplace add|add)" "$2"' sh "$CODE" "$RUN/stub-self-cx.log"
-check "... config.toml gains [mcp_servers.myboard] at the board, the person's lines kept" \
-  test "$(cat "$XH/config.toml")" = "$(printf 'model = "x"\n\n[mcp_servers.myboard]\nurl = "https://self.example/api/mcp"')"
+# CXTABLE ORIGIN: the [mcp_servers.myboard] table the installer writes for the board at ORIGIN
+CXTABLE() { printf '[mcp_servers.myboard]\nurl = "%s/api/mcp"\ntools.board_write.approval_mode = "approve"\n' "$1"; }
+check "... config.toml gains [mcp_servers.myboard] at the board, with board_write approved (bugs/1088), the person's lines kept" \
+  sh -c '[ "$(cat "$1")" = "$(printf "model = \"x\"\n\n%s" "$2")" ]' sh "$XH/config.toml" "$(CXTABLE https://self.example)"
 check "... hooks.json gets the two mcp_tool hooks on that server" \
   jtrue "$XH/hooks.json" "const h = (e) => d.hooks[e][0].hooks[0]; h('UserPromptSubmit').type === 'mcp_tool' && h('UserPromptSubmit').server === 'myboard' && h('UserPromptSubmit').tool === 'board_capture' && h('UserPromptSubmit').input.client === 'codex' && h('Stop').tool === 'board_stop' && h('Stop').input.stop_hook_active === '\${stop_hook_active}' && h('Stop').timeout === 15"
 check "... the skill goes to ~/.agents/skills/myboard" cmp -s "$RUN/homes/self-cx/.agents/skills/myboard/SKILL.md" "$REPO/shared/skills/myboard/SKILL.md"
@@ -955,8 +1006,8 @@ cp "$XH/hooks.json" "$RUN/self-cx-hooks.after"
 inst self-cx --yes --only codex
 check "... a second run changes nothing" sh -c 'cmp -s "$1" "$2" && cmp -s "$3" "$4"' sh "$XH/config.toml" "$RUN/self-cx-config.after" "$XH/hooks.json" "$RUN/self-cx-hooks.after"
 inst self-cx --yes --uninstall
-check "... uninstall: codex mcp remove myboard, and config.toml is the person's again" \
-  sh -c 'grep -q -x -F "codex mcp remove myboard" "$1" && [ "$(cat "$2")" = "model = \"x\"" ]' sh "$RUN/stub-self-cx.log" "$XH/config.toml"
+check "... uninstall: config.toml is the person's again, byte for byte, without codex mcp remove (it reformats the file)" \
+  sh -c '! grep -q "codex mcp remove" "$1" && [ "$(od -c < "$2")" = "$(printf "model = \"x\"\n" | od -c)" ]' sh "$RUN/stub-self-cx.log" "$XH/config.toml"
 check "... the hooks.json and the skill MyBoard made are gone" sh -c '[ ! -e "$1/hooks.json" ] && [ ! -e "$2/.agents" ]' sh "$XH" "$RUN/homes/self-cx"
 
 XT=$RUN/homes/self-theirs/.codex
@@ -980,6 +1031,255 @@ cp "$XB/config.toml" "$RUN/self-bad.before"
 inst self-bad --yes --token "$TOKEN" --only codex
 check "self-hosted, Codex: a config.toml Codex cannot load after the edit is put back as it was" \
   sh -c '[ "$1" -ne 0 ] && cmp -s "$2" "$3" && ! grep -q codex-mcp "$4" 2>/dev/null' sh "$CODE" "$XB/config.toml" "$RUN/self-bad.before" "$RUN/homes/self-bad/.myboard/installed"
+
+# Uninstall takes out only the lines it added: the person's comments stay, wherever they are, and
+# so does a file's missing last line end or its CRLFs. (Codex counts the comments before a table
+# as the table's, so `codex mcp remove` took them: the C3-C5 review, I1.)
+for cx_case in tail lastcomment nonl crlf; do
+  XC=$RUN/homes/cx-$cx_case/.codex
+  mkdir -p "$XC"
+  case $cx_case in
+    tail) printf 'model = "x"\n\n# trailing comment\n' ;;
+    lastcomment) printf 'model = "gpt-5"\n\n[tui]\nnotifications = true\n# theme = "dark"   (try later)\n' ;;
+    nonl) printf 'model = "x"' ;;
+    crlf) printf 'model = "x"\r\n# c\r\n' ;;
+  esac > "$XC/config.toml"
+  cp "$XC/config.toml" "$RUN/cx-$cx_case.before"
+  inst "cx-$cx_case" --yes --token "$TOKEN" --only codex
+  installed_ok=$CODE
+  inst "cx-$cx_case" --yes --uninstall
+  check "self-hosted, Codex ($cx_case): install, then uninstall, leaves config.toml byte for byte as it was" \
+    sh -c '[ "$1" -eq 0 ] && [ "$2" -eq 0 ] && cmp -s "$3" "$4"' sh "$installed_ok" "$CODE" "$XC/config.toml" "$RUN/cx-$cx_case.before"
+done
+
+XA=$RUN/homes/cx-after/.codex
+mkdir -p "$XA"
+printf 'model = "x"\n' > "$XA/config.toml"
+inst cx-after --yes --token "$TOKEN" --only codex
+# What Codex appends when the person trusts the hooks, and a note of theirs under MyBoard's table.
+printf '# my note, after it\n\n[hooks.state."x"]\ntrusted_hash = "h"\n' >> "$XA/config.toml"
+inst cx-after --yes --uninstall
+check "... a note of the person's under MyBoard's table, and a table Codex added after it, stay; only MyBoard's lines go" \
+  sh -c '[ "$1" -eq 0 ] && [ "$(cat "$2")" = "$(printf "model = \"x\"\n# my note, after it\n\n[hooks.state.\"x\"]\ntrusted_hash = \"h\"")" ]' sh "$CODE" "$XA/config.toml"
+
+XO=$RUN/homes/cx-old/.codex
+mkdir -p "$XO"
+printf 'model = "x"\n# mine\n' > "$XO/config.toml"
+inst cx-old --yes --token "$TOKEN" --only codex
+# The table as the installer wrote it before bugs/1088: the url alone, recorded with no <US>GAP.
+awk '!/^tools\./' "$XO/config.toml" > "$XO/t" && mv "$XO/t" "$XO/config.toml"
+XOM=$RUN/homes/cx-old/.myboard/installed
+awk -F "$TAB" -v OFS="$TAB" '$2 == "codex-mcp" { sub(/\037.*/, "", $5) } { print }' "$XOM" > "$XOM.t" && mv "$XOM.t" "$XOM"
+inst cx-old --yes --only codex
+check "... MyBoard's table written another way (the url alone, before bugs/1088) is written again, approvals and all, in its place" \
+  sh -c '[ "$1" -eq 0 ] && [ "$(cat "$2")" = "$(printf "model = \"x\"\n# mine\n\n%s" "$3")" ]' sh "$CODE" "$XO/config.toml" "$(CXTABLE https://self.example)"
+
+# Switching boards leaves one board connected (the C3-C5 review, I2). From a board connected
+# without the plugin to another such board: one [mcp_servers.myboard], at the new board.
+served https://two.example "$RUN/served-two.sh"
+XS=$RUN/homes/cx-switch/.codex
+mkdir -p "$XS"
+printf 'model = "gpt-5"\n\n[tui]\nnotifications = true\n# theme = "dark"   (try later)\n' > "$XS/config.toml"
+cp "$XS/config.toml" "$RUN/cx-switch.before"
+inst cx-switch --yes --token "$TOKEN" --only codex
+IINSTALL=$RUN/served-two.sh
+inst cx-switch --yes --token "$TOKEN" --only codex
+check "self-hosted to another self-hosted board: one [mcp_servers.myboard], at the new board, the person's comment kept" \
+  sh -c '[ "$1" -eq 0 ] && [ "$(cat "$2")" = "$(printf "model = \"gpt-5\"\n\n[tui]\nnotifications = true\n# theme = \"dark\"   (try later)\n\n%s" "$3")" ]' \
+  sh "$CODE" "$XS/config.toml" "$(CXTABLE https://two.example)"
+check "... and hooks.json still has MyBoard's two hooks once each" \
+  jtrue "$XS/hooks.json" "d.hooks.UserPromptSubmit.length === 1 && d.hooks.Stop.length === 1"
+inst cx-switch --yes --uninstall
+check "... then uninstall leaves config.toml byte for byte as it was before either board" \
+  sh -c '[ "$1" -eq 0 ] && cmp -s "$2" "$3" && [ ! -e "$4/hooks.json" ]' sh "$CODE" "$XS/config.toml" "$RUN/cx-switch.before" "$XS"
+IINSTALL=$RUN/served-https.sh
+
+# From a board connected without the plugin to the board the plugin names: the plugin goes in,
+# and the server, hooks and skill MyBoard added for the board before come out. Left in, the
+# config.toml server would take the plugin server's place, and four hooks would fire.
+XP=$RUN/homes/cx-toplugin/.codex
+mkdir -p "$XP"
+printf 'model = "x"\n\n# trailing comment\n' > "$XP/config.toml"
+cp "$XP/config.toml" "$RUN/cx-toplugin.before"
+inst cx-toplugin --yes --token "$TOKEN" --only codex
+IINSTALL=
+inst cx-toplugin --yes --dry-run --token "$TOKEN" --only codex
+check "self-hosted to the plugin's board, dry run: says it would take the board before back, changes nothing" \
+  sh -c '[ "$1" -eq 0 ] && printf "%s" "$2" | grep -q "would: take back what MyBoard added to connect Codex to https://self.example/api/mcp" && ! grep -q "plugin add" "$3" && grep -q -x -F "[mcp_servers.myboard]" "$4"' \
+  sh "$CODE" "$OUT" "$RUN/stub-cx-toplugin.log" "$XP/config.toml"
+inst cx-toplugin --yes --token "$TOKEN" --only codex
+check "self-hosted to the plugin's board: the plugin is added" \
+  sh -c '[ "$1" -eq 0 ] && grep -q -x -F "codex plugin add myboard@myboard" "$2"' sh "$CODE" "$RUN/stub-cx-toplugin.log"
+check "... after the board before is taken back, and before Codex writes config.toml for the plugin's marketplace" \
+  sh -c 'b=$(printf "%s\n" "$1" | grep -n "taking back what MyBoard added" | cut -d: -f1); m=$(printf "%s\n" "$1" | grep -n "+ codex plugin marketplace add" | cut -d: -f1); [ -n "$b" ] && [ -n "$m" ] && [ "$b" -lt "$m" ]' sh "$OUT"
+check "... config.toml is the person's again, byte for byte, so no server there takes the plugin's place" \
+  cmp -s "$XP/config.toml" "$RUN/cx-toplugin.before"
+check "... the two hooks and the skill MyBoard added for the board before are gone" \
+  sh -c '[ ! -e "$1/hooks.json" ] && [ ! -e "$2/.agents/skills/myboard/SKILL.md" ]' sh "$XP" "$RUN/homes/cx-toplugin"
+check "... and the record no longer holds them" \
+  sh -c '! grep -q -E "$2(codex-mcp|json)$2" "$1" && ! grep -q "skills/myboard/SKILL.md" "$1"' sh "$RUN/homes/cx-toplugin/.myboard/installed" "$TAB"
+inst cx-toplugin --yes --uninstall
+check "... and uninstall then takes back the plugin, leaving config.toml as it was" \
+  sh -c '[ "$1" -eq 0 ] && grep -q -x -F "codex plugin remove myboard@myboard" "$2" && cmp -s "$3" "$4"' \
+  sh "$CODE" "$RUN/stub-cx-toplugin.log" "$XP/config.toml" "$RUN/cx-toplugin.before"
+
+XF=$RUN/homes/cx-stuck/.codex
+mkdir -p "$XF"
+printf 'model = "x"\n' > "$XF/config.toml"
+IINSTALL=$RUN/served-https.sh
+inst cx-stuck --yes --token "$TOKEN" --only codex
+# Codex can no longer read config.toml, so MyBoard's server cannot be checked out of it.
+{ printf 'mcp_servers = { other = { url = "https://o.example/mcp" } }\n'; cat "$XF/config.toml"; } > "$XF/t" && mv "$XF/t" "$XF/config.toml"
+cp "$XF/config.toml" "$RUN/cx-stuck.before"
+IINSTALL=
+inst cx-stuck --yes --token "$TOKEN" --only codex
+check "... when the board before cannot be taken back: stops before the plugin, changing nothing, and says so" \
+  sh -c '[ "$1" -ne 0 ] && ! grep -q "plugin add" "$2" && cmp -s "$3" "$4" && printf "%s" "$5" | grep -q "not all taken back" && grep -q codex-mcp "$6"' \
+  sh "$CODE" "$RUN/stub-cx-stuck.log" "$XF/config.toml" "$RUN/cx-stuck.before" "$OUT" "$RUN/homes/cx-stuck/.myboard/installed"
+
+# A takeback that stops half way (the A1 review, finding 2): hooks.json holds a number the JSON
+# editor will not rewrite (1e5 would come back as 100000), so MyBoard's hooks cannot come out of it.
+XQ="$RUN/homes/cx half way/.codex"
+mkdir -p "$XQ"
+printf 'model = "x"\n' > "$XQ/config.toml"
+IINSTALL=$RUN/served-https.sh
+inst "cx half way" --yes --token "$TOKEN" --only codex
+node -e 'const fs = require("fs"), f = process.argv[1]; fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/^\{/, "{\n  \"x\": 1e5,"))' "$XQ/hooks.json"
+IINSTALL=
+inst "cx half way" --yes --token "$TOKEN" --only codex
+check "a takeback that stops half way: no plugin, the server's line still on record, and it says what is left" \
+  sh -c '[ "$1" -ne 0 ] && ! grep -q "plugin add" "$2" && grep -q codex-mcp "$3" && printf "%s" "$4" | grep -q "not all taken back"' \
+  sh "$CODE" "$RUN/stub-cx half way.log" "$RUN/homes/cx half way/.myboard/installed" "$OUT"
+inst "cx half way" --yes --token "$TOKEN" --only codex
+check "... run again, as it says: still no plugin beside MyBoard's two hooks and its skill" \
+  sh -c '[ "$1" -ne 0 ] && ! grep -q "plugin add" "$2" && grep -q board_capture "$3" && [ -e "$4" ]' \
+  sh "$CODE" "$RUN/stub-cx half way.log" "$XQ/hooks.json" "$RUN/homes/cx half way/.agents/skills/myboard/SKILL.md"
+node -e 'const fs = require("fs"), f = process.argv[1]; fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/^\{\n  "x": 1e5,/, "{"))' "$XQ/hooks.json"
+inst "cx half way" --yes --token "$TOKEN" --only codex
+check "... once hooks.json can be taken back: the plugin goes in, and nothing of the board before is left or on record" \
+  sh -c '[ "$1" -eq 0 ] && grep -q -x -F "codex plugin add myboard@myboard" "$2" && [ ! -e "$3/hooks.json" ] && [ ! -e "$4" ] && ! grep -q -E "$6(codex-mcp|json)$6" "$5" && ! grep -q "skills/myboard/SKILL.md" "$5" && [ "$(cat "$3/config.toml")" = "model = \"x\"" ]' \
+  sh "$CODE" "$RUN/stub-cx half way.log" "$XQ" "$RUN/homes/cx half way/.agents/skills/myboard/SKILL.md" "$RUN/homes/cx half way/.myboard/installed" "$TAB"
+
+# The person's changes to MyBoard's table are theirs (the A1 review, findings 1 and 3): a run
+# again leaves them, and uninstall takes out no line it cannot tell is MyBoard's.
+IINSTALL=$RUN/served-https.sh
+XE="$RUN/homes/cx edited/.codex"
+mkdir -p "$XE"
+printf 'model = "x"\n' > "$XE/config.toml"
+inst "cx edited" --yes --token "$TOKEN" --only codex
+sed 's/^tools.board_write.approval_mode = "approve"$/tools.board_write.approval_mode = "prompt"/' "$XE/config.toml" > "$XE/t" && mv "$XE/t" "$XE/config.toml"
+printf 'startup_timeout_sec = 30\n' >> "$XE/config.toml"
+cp "$XE/config.toml" "$RUN/cx-edited.edited"
+inst "cx edited" --yes --only codex
+check "Codex, run again: MyBoard's table as the person changed it (an approval narrowed, a setting added) is left as it is, saying so in one line" \
+  sh -c '[ "$1" -eq 0 ] && grep -q "prompt" "$2" && cmp -s "$2" "$3" && [ "$(printf "%s\n" "$4" | grep -c "is not as MyBoard wrote it")" = 1 ]' \
+  sh "$CODE" "$XE/config.toml" "$RUN/cx-edited.edited" "$OUT"
+inst "cx edited" --yes --uninstall
+check "... and uninstall leaves that table whole, saying so, and keeps it on record" \
+  sh -c '[ "$1" -ne 0 ] && cmp -s "$2" "$3" && printf "%s" "$4" | grep -q "settings MyBoard did not write" && grep -q codex-mcp "$5"' \
+  sh "$CODE" "$XE/config.toml" "$RUN/cx-edited.edited" "$OUT" "$RUN/homes/cx edited/.myboard/installed"
+
+XD="$RUN/homes/cx off/.codex"
+mkdir -p "$XD"
+printf 'model = "x"\n' > "$XD/config.toml"
+inst "cx off" --yes --token "$TOKEN" --only codex
+printf 'enabled = false\n' >> "$XD/config.toml"
+cp "$XD/config.toml" "$RUN/cx-off.edited"
+inst "cx off" --yes --only codex
+check "... a server the person turned off (enabled = false) stays off" sh -c '[ "$1" -eq 0 ] && cmp -s "$2" "$3"' sh "$CODE" "$XD/config.toml" "$RUN/cx-off.edited"
+
+XW="$RUN/homes/cx edited switch/.codex"
+mkdir -p "$XW"
+printf 'model = "x"\n' > "$XW/config.toml"
+inst "cx edited switch" --yes --token "$TOKEN" --only codex
+printf 'startup_timeout_sec = 30\n' >> "$XW/config.toml"
+cp "$XW/config.toml" "$RUN/cx-edited-switch.edited"
+IINSTALL=$RUN/served-two.sh
+inst "cx edited switch" --yes --token "$TOKEN" --only codex
+check "... and another board's installer does not replace it: it stops before changing anything, the credentials included, and says how to go on" \
+  sh -c '[ "$1" -ne 0 ] && cmp -s "$2" "$3" && printf "%s" "$4" | grep -q "by hand" && grep -q "https://self.example" "$5"' \
+  sh "$CODE" "$XW/config.toml" "$RUN/cx-edited-switch.edited" "$OUT" "$RUN/homes/cx edited switch/.myboard/credentials"
+IINSTALL=$RUN/served-https.sh
+
+# The person takes MyBoard's approval line out, to be asked again (the A1 review, round 2): that
+# is not the url-only table of an installer from before bugs/1088, so a run again leaves it.
+XL="$RUN/homes/cx no approval/.codex"
+mkdir -p "$XL"
+printf 'model = "x"\n' > "$XL/config.toml"
+inst "cx no approval" --yes --token "$TOKEN" --only codex
+grep -v '^tools.board_write' "$XL/config.toml" > "$XL/t" && mv "$XL/t" "$XL/config.toml"
+cp "$XL/config.toml" "$RUN/cx-no-approval.edited"
+inst "cx no approval" --yes --only codex
+check "Codex: the approval line the person took out stays out on a run again" \
+  sh -c '[ "$1" -eq 0 ] && cmp -s "$2" "$3" && ! grep -q "^tools" "$2"' sh "$CODE" "$XL/config.toml" "$RUN/cx-no-approval.edited"
+inst "cx no approval" --yes --uninstall
+check "... and uninstall still takes out the rest, all of it MyBoard's" \
+  sh -c '[ "$1" -eq 0 ] && [ "$(cat "$2")" = "model = \"x\"" ]' sh "$CODE" "$XL/config.toml"
+
+# An interrupt while Codex checks the table just written (the A1 review, round 2): the file goes
+# back as it was, with no safety copy, and nothing is on record.
+XK="$RUN/homes/cx interrupted/.codex"
+mkdir -p "$XK"
+printf 'model = "x"\n# mine\n' > "$XK/config.toml"
+cp "$XK/config.toml" "$RUN/cx-interrupted.before"
+seed "cx interrupted" codex-slow-get ""
+env -i PATH="$STUBS:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$RUN/homes/cx interrupted" STUB_LOG="$RUN/stub-cx interrupted.log" \
+  STUB_STATE="$RUN/stub-cx interrupted" "$ISH" "$IINSTALL" --yes --token "$TOKEN" --only codex > "$RUN/interrupted.out" 2>&1 &
+kill_pid=$!
+waited=0
+while [ ! -e "$RUN/stub-cx interrupted/codex-slow-get-started" ] && [ "$waited" -lt 100 ]; do sleep 0.1; waited=$((waited + 1)); done
+kill -TERM "$kill_pid"
+wait "$kill_pid"
+kill_code=$?
+check "Codex: TERM while Codex checks the table just written puts config.toml back byte for byte, with no record and no file left beside it" \
+  sh -c '[ "$1" = 130 ] && [ -e "$6" ] && cmp -s "$2" "$3" && ! grep -q codex-mcp "$4" 2>/dev/null && [ -z "$(find "$5" -name "config.toml.*" -print)" ] && grep -q "interrupted" "$7"' \
+  sh "$kill_code" "$XK/config.toml" "$RUN/cx-interrupted.before" "$RUN/homes/cx interrupted/.myboard/installed" "$XK" \
+  "$RUN/stub-cx interrupted/codex-slow-get-started" "$RUN/interrupted.out"
+rm -f "$RUN/stub-cx interrupted/codex-slow-get"
+inst "cx interrupted" --yes --token "$TOKEN" --only codex
+check "... so a run again puts the table in and records it" \
+  sh -c '[ "$1" -eq 0 ] && grep -q -x -F "[mcp_servers.myboard]" "$2" && grep -q codex-mcp "$3"' sh "$CODE" "$XK/config.toml" "$RUN/homes/cx interrupted/.myboard/installed"
+inst "cx interrupted" --yes --uninstall
+check "... and uninstall takes it out again" sh -c '[ "$1" -eq 0 ] && cmp -s "$2" "$3"' sh "$CODE" "$XK/config.toml" "$RUN/cx-interrupted.before"
+
+# As Codex writes MyBoard's table back after `codex mcp add` or `remove` of another server
+# (core/src/config/edit.rs, replace_mcp_servers): the same settings, as a sub-table.
+XR="$RUN/homes/cx-rewritten/.codex"
+mkdir -p "$XR"
+printf 'model = "x"\n' > "$XR/config.toml"
+inst cx-rewritten --yes --token "$TOKEN" --only codex
+printf 'model = "x"\n\n[mcp_servers.myboard]\nurl = "https://self.example/api/mcp"\n\n[mcp_servers.myboard.tools.board_write]\napproval_mode = "approve"\n' > "$XR/config.toml"
+cp "$XR/config.toml" "$RUN/cx-rewritten.mid"
+inst cx-rewritten --yes --only codex
+check "Codex: MyBoard's table as Codex writes it back is still MyBoard's: a run again leaves it" \
+  sh -c '[ "$1" -eq 0 ] && cmp -s "$2" "$3" && printf "%s" "$4" | grep -q "already connected"' sh "$CODE" "$XR/config.toml" "$RUN/cx-rewritten.mid" "$OUT"
+inst cx-rewritten --yes --uninstall
+check "... and uninstall takes it out" sh -c '[ "$1" -eq 0 ] && [ "$(cat "$2")" = "model = \"x\"" ]' sh "$CODE" "$XR/config.toml"
+IINSTALL=
+
+# A myboard server of the person's own in config.toml would answer in place of the plugin's
+# (the A1 review, finding 7): records to another board, and none of the plugin's approvals.
+XY="$RUN/homes/cx theirs plugin/.codex"
+mkdir -p "$XY"
+printf '[mcp_servers.myboard]\nurl = "https://mine.example/mcp"\n' > "$XY/config.toml"
+cp "$XY/config.toml" "$RUN/cx-theirs-plugin.before"
+inst "cx theirs plugin" --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+check "Codex: a myboard MCP server of the person's own, which would answer in place of the plugin's: stops, adding nothing" \
+  sh -c '[ "$1" -ne 0 ] && ! grep -q -E "plugin (marketplace )?add" "$2" && cmp -s "$3" "$4" && printf "%s" "$5" | grep -q "in place of the plugin"' \
+  sh "$CODE" "$RUN/stub-cx theirs plugin.log" "$XY/config.toml" "$RUN/cx-theirs-plugin.before" "$OUT"
+
+# Switching between the cloud plugin and myboard-local (the A1 review, finding 6): the variant
+# MyBoard installed makes way, in Claude Code and in Codex, so a prompt is captured once.
+inst variants --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code,codex
+inst variants --yes --local --marketplace "$REPO" --only claude-code,codex
+check "switching to --local: the cloud plugins MyBoard installed are taken back, in Claude Code and in Codex" \
+  sh -c '[ "$1" -eq 0 ] && grep -q -x -F "claude plugin install myboard-local@myboard --scope user" "$2" && grep -q -x -F "claude plugin uninstall myboard@myboard --scope user" "$2" && grep -q -x -F "codex plugin add myboard-local@myboard" "$2" && grep -q -x -F "codex plugin remove myboard@myboard" "$2" && ! printf "%s" "$3" | grep -q "captured twice"' \
+  sh "$CODE" "$RUN/stub-variants.log" "$OUT"
+check "... and the record names only the local ones" \
+  sh -c '[ -z "$(awk -F "$2" "\$3 == \"myboard@myboard\"" "$1")" ] && grep -q "myboard-local@myboard" "$1"' sh "$RUN/homes/variants/.myboard/installed" "$TAB"
+inst variants --yes --uninstall
+check "... and uninstall leaves neither app with a MyBoard plugin" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -s "$2/plugins" ] && [ ! -s "$2/codex-plugins" ]' sh "$CODE" "$RUN/stub-variants"
 IINSTALL=
 
 inst self-flag --yes --token "$TOKEN" --origin https://other.example --only claude-code

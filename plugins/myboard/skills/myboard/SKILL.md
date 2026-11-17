@@ -20,6 +20,9 @@ sign-in). Go by what is in your context, never by whether hooks are installed.
   `forceNew: true` makes the folder its own project even when a parent folder already has one.
 - With no folder (a chat), pass `name`: the exact project name the person gives. An unknown name
   creates a new project, so if you are not sure of the name, ask before you call.
+- Once the folder is bound, at the start of every session, call `memory_recall()` with no
+  arguments. It returns the project's shared memory: every fact in force, pinned first. Follow
+  it, and search it with `memory_recall({query})` before deciding anything it may already settle.
 - Every record tool (`board_tree`, `board_read`, `board_write`, ...) takes an optional `project`.
   Leave it out to use the folder's project. Pass an id from `board_open` or your context only to
   work on another project on purpose. The request tools take no `project`.
@@ -91,6 +94,7 @@ not "without the tools". MyBoard is not connected in this app only when no such 
 | Tool | What it is for |
 |---|---|
 | `board_open` | Bind a folder (or a project name) to its project, when your context has no binding. |
+| `memory_recall` | The project's shared memory. No arguments at the start of every session; `query` to search it. |
 | `board_whoami` | Which workspace, private or shared, and who you write as. |
 | `board_context` | Where a write would land. Call it before the first write into a container. |
 | `board_tree` | What is on the board. `path: ""` is the root. |

@@ -25,9 +25,10 @@
 # each app sends and expects is in docs/clients.md). What it adds is recorded in
 # ${MYBOARD_HOME:-~/.myboard}/installed, and --uninstall takes back exactly that: the keys and
 # array items it added to a JSON file (unless you changed them since), the blocks it wrote between
-# its marker lines, the Hermes settings it set, and the files it wrote (deleted if unchanged, else
-# kept aside as <file>.<time>.yours). Before its first edit of a file it keeps a safety copy,
-# <file>.<time>.bak, which it never restores by itself.
+# its marker lines, the lines of the myboard server it added to Codex's config.toml (your other
+# lines and comments stay), the Hermes settings it set, and the files it wrote (deleted if
+# unchanged, else kept aside as <file>.<time>.yours). Before its first edit of a file it keeps a
+# safety copy, <file>.<time>.bak, which it never restores by itself.
 # With MYBOARD_INSTALL_LIB=1 it only defines its functions (for tests).
 set -uf
 
@@ -140,6 +141,8 @@ FAILED=0
 JSON_BACKEND=
 SAFETY=-
 PENDING=
+RESTORE_FROM=
+RESTORE_TO=
 TTY_OPEN=0
 ECHO_OFF=
 BOARD_ORIGIN=
@@ -184,12 +187,28 @@ pending_done() {
 }
 on_signal() {
 	[ -z "$ECHO_OFF" ] || stty echo <&4 2> /dev/null
+	if [ -n "$RESTORE_TO" ]; then
+		if [ -n "$RESTORE_FROM" ]; then mv -f "$RESTORE_FROM" "$RESTORE_TO"; else rm -f "$RESTORE_TO"; fi
+	fi
 	printf '%s' "$PENDING" | while IFS= read -r op_path; do
 		[ -z "$op_path" ] || rm -f "$op_path"
 	done
 	rm -f "$MANIFEST.tmp"
 	printf '\nmyboard: interrupted; nothing half-done was kept\n' >&2
 	exit 130
+}
+
+# restore_set FROM TO: until restore_clear, an interrupt puts the copy FROM back as TO (with FROM
+# empty, it removes TO, a file that was not there before). For a file edited, then checked with
+# the app before it is recorded: an interrupt while the app runs would otherwise leave the edit
+# in place and on no record.
+restore_set() {
+	RESTORE_FROM=$1
+	RESTORE_TO=$2
+}
+restore_clear() {
+	RESTORE_FROM=
+	RESTORE_TO=
 }
 
 # resolve_path PATH: PATH with its symbolic links followed, so that a file is edited where it
@@ -221,7 +240,10 @@ checksum() { cksum < "$1" | awk '{ print $1 ":" $2 }'; }
 #   dir      PATH                         a directory it created (removed once empty)
 #   claude-marketplace NAME, claude-plugin ID, claude-enabled ID   what it did in Claude Code
 #   codex-marketplace NAME, codex-plugin ID                         what it did in Codex
-#   codex-mcp CONFIG SAFETY URL      the myboard server it added to Codex's config.toml
+#   codex-mcp CONFIG SAFETY URL<US>GAP   the myboard server it added to Codex's config.toml, and
+#                                    what it put before it (codex_put_server); a line from before
+#                                    GAP was recorded holds the URL alone, and only such a line
+#                                    stands for a table of the URL alone
 #   hermes-mcp CONFIG SAFETY URL, hermes-hook CONFIG SAFETY COMMAND  what it set in Hermes's
 #                                    config.yaml with `hermes config set`
 
@@ -250,6 +272,24 @@ record() { # APP KIND TARGET [SAFETY] [DATA]: add the line, replacing one for th
 	rc_status=$?
 	pending_done "$MANIFEST.tmp"
 	return "$rc_status"
+}
+
+record_drop() { # KIND TARGET: take the line for KIND and TARGET out of the record
+	[ "$DRY_RUN" = 1 ] || [ ! -f "$MANIFEST" ] && return 0
+	pending_add "$MANIFEST.tmp"
+	(umask 077 && K=$1 V=$2 awk -F "$TAB" '!($2 == ENVIRON["K"] && $3 == ENVIRON["V"])' "$MANIFEST" > "$MANIFEST.tmp") &&
+		mv -f "$MANIFEST.tmp" "$MANIFEST"
+	rd_status=$?
+	pending_done "$MANIFEST.tmp"
+	return "$rd_status"
+}
+
+# take_back KIND TARGET: take back now what the record's line for KIND and TARGET says this
+# installer added, as --uninstall would, and drop the line; nothing to do when there is none
+take_back() {
+	[ -n "$(record_get "$1" "$2" 2)" ] || return 0
+	undo_line "$(record_get "$1" "$2" 1)" "$1" "$2" "$(record_get "$1" "$2" 4)" "$(record_get "$1" "$2" 5)" &&
+		record_drop "$1" "$2"
 }
 
 # ensure_dir DIR APP: create DIR if it is missing, and its missing parents, recording each one so
@@ -738,7 +778,18 @@ install_claude_code() {
 			[ "$DRY_RUN" = 0 ] || cc_result="would install"
 			;;
 	esac
-	if printf '%s\n' "$cc_plugins" | ID=$cc_other@$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["ID"] && $3 != "false" { found = 1 } END { exit !found }'; then
+	# The other variant, for the board before: what MyBoard did to it (on record: installed it, or
+	# turned it on) is taken back once this one is in; one of the person's is theirs to remove.
+	cc_was=
+	[ -z "$(record_get claude-enabled "$cc_other@$MARKETPLACE_NAME" 2)" ] || cc_was=claude-enabled
+	[ -z "$(record_get claude-plugin "$cc_other@$MARKETPLACE_NAME" 2)" ] || cc_was=claude-plugin
+	if [ -n "$cc_was" ]; then
+		if take_back "$cc_was" "$cc_other@$MARKETPLACE_NAME"; then
+			record_drop claude-enabled "$cc_other@$MARKETPLACE_NAME"
+		else
+			next_step "Claude Code still has $cc_other, which MyBoard added for the board before, so every prompt would be captured twice: claude plugin uninstall $cc_other@$MARKETPLACE_NAME --scope user"
+		fi
+	elif printf '%s\n' "$cc_plugins" | ID=$cc_other@$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["ID"] && $3 != "false" { found = 1 } END { exit !found }'; then
 		next_step "Claude Code also has $cc_other, so every prompt would be captured twice: claude plugin uninstall $cc_other@$MARKETPLACE_NAME --scope user"
 	fi
 	if [ "$LOCAL" = 1 ]; then
@@ -758,6 +809,16 @@ install_claude_code() {
 #   0.148.0  http_headers_helper, which myboard-local reads its token with
 #   0.131.0  codex plugin add/list/remove; plugin hooks on by default
 CODEX_MIN=0.149.0
+
+# The board's tools Codex runs without asking (bugs/1088). Codex asks before each call of a tool
+# whose annotations say destructive, or open-world, and `codex exec`, which never asks, refuses
+# it: an agent there could file records but not edit them or move their cards. board_write, which
+# edits a record and changes its status (a status patch), is approved with approval_mode
+# "approve". board_move is not: it also deletes, moving a record or a whole container to .trash/,
+# so Codex keeps asking before it. Neither are the open-world tools (uploads, board_file_delete,
+# board_meeting_create, board_app_act). "approve" also stops interactive Codex from asking. The
+# Codex plugins declare the same in their .mcp.json, and validate.mjs checks the two agree.
+CODEX_APPROVED_TOOLS='board_write'
 
 detect_codex() { have codex; }
 
@@ -829,6 +890,28 @@ install_codex() {
 	cx_market=$(codex_cli plugin marketplace list --json 2> /dev/null |
 		json_rows marketplaces name marketplaceSource.sourceType marketplaceSource.source |
 		N=$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["N"] { print; exit }')
+	if [ -n "$cx_market" ] && ! codex_same_marketplace "$cx_source" "$cx_market"; then
+		cx_from=$(printf '%s' "$cx_market" | cut -f 3)
+		row codex yes "plugin $cx_id" "stopped: another myboard marketplace"
+		next_step "Codex already has a marketplace named $MARKETPLACE_NAME, from ${cx_from:-elsewhere}, not $cx_source. Use --marketplace ${cx_from:-<its source>}, or remove it: codex plugin marketplace remove $MARKETPLACE_NAME"
+		return 1
+	fi
+	# Before Codex writes config.toml for the plugin. Codex puts its new tables after the last
+	# table there; were that still MyBoard's, the person's comment above MyBoard's table would be
+	# left above Codex's once MyBoard's went, and Codex removes the comments above a table with it.
+	codex_config_takeback || {
+		row codex yes "plugin $cx_id" "stopped: the board before is not all taken back"
+		next_step "Codex still has part of what MyBoard added to connect it without the plugin (see above), so the plugin is not added beside it, where two boards' hooks would fire. Fix what is said above, then run this again."
+		return 1
+	}
+	# A myboard server that is not the plugin's would answer in its place: records would go to
+	# that server, and the plugin's tool approvals would not apply.
+	if [ "$CT_WOULD" = 0 ] && cx_shadow=$(codex_shadowed "$(resolve_path "${CODEX_HOME:-$HOME/.codex}/config.toml")" \
+		"$(codex_cli plugin list --json 2> /dev/null | json_rows installed pluginId enabled)"); then
+		row codex yes "plugin $cx_id" "stopped: another myboard MCP server"
+		next_step "Codex already has an MCP server named myboard ($cx_shadow), which would answer in place of the plugin's: records would go there, without the plugin's tool approvals. Keep it, or remove it (codex mcp remove myboard) and run this again."
+		return 1
+	fi
 	if [ -z "$cx_market" ]; then
 		if act "codex plugin marketplace add $cx_source" codex_cli plugin marketplace add "$cx_source"; then
 			record codex codex-marketplace "$MARKETPLACE_NAME"
@@ -836,17 +919,10 @@ install_codex() {
 			row codex yes "plugin $cx_id" "failed to add the marketplace"
 			return 1
 		fi
-	elif codex_same_marketplace "$cx_source" "$cx_market"; then
+	elif [ "$(printf '%s' "$cx_market" | cut -f 2)" = git ]; then
 		# A local marketplace is read where it is; only a Git one has a snapshot to refresh.
-		if [ "$(printf '%s' "$cx_market" | cut -f 2)" = git ]; then
-			act "codex plugin marketplace upgrade $MARKETPLACE_NAME" codex_cli plugin marketplace upgrade "$MARKETPLACE_NAME" ||
-				warn "could not upgrade the $MARKETPLACE_NAME marketplace; installing from what it has"
-		fi
-	else
-		cx_from=$(printf '%s' "$cx_market" | cut -f 3)
-		row codex yes "plugin $cx_id" "stopped: another myboard marketplace"
-		next_step "Codex already has a marketplace named $MARKETPLACE_NAME, from ${cx_from:-elsewhere}, not $cx_source. Use --marketplace ${cx_from:-<its source>}, or remove it: codex plugin marketplace remove $MARKETPLACE_NAME"
-		return 1
+		act "codex plugin marketplace upgrade $MARKETPLACE_NAME" codex_cli plugin marketplace upgrade "$MARKETPLACE_NAME" ||
+			warn "could not upgrade the $MARKETPLACE_NAME marketplace; installing from what it has"
 	fi
 	cx_plugins=$(codex_cli plugin list --json 2> /dev/null | json_rows installed pluginId enabled)
 	cx_state=$(printf '%s\n' "$cx_plugins" | ID=$cx_id awk -F "$TAB" '$1 == ENVIRON["ID"] { print ($2 == "false" ? "off" : "on"); exit }')
@@ -868,7 +944,12 @@ install_codex() {
 			[ "$DRY_RUN" = 0 ] || cx_result="would install"
 			;;
 	esac
-	if printf '%s\n' "$cx_plugins" | ID=$cx_other@$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["ID"] && $2 != "false" { found = 1 } END { exit !found }'; then
+	# The other variant, for the board before: MyBoard's own (on record) makes way once this one is
+	# in; one of the person's is theirs to remove. A plugin left off is left alone, other and all.
+	if [ "$cx_state" != off ] && [ -n "$(record_get codex-plugin "$cx_other@$MARKETPLACE_NAME" 2)" ]; then
+		take_back codex-plugin "$cx_other@$MARKETPLACE_NAME" ||
+			next_step "Codex still has $cx_other, which MyBoard added for the board before, so every prompt would be captured twice: codex plugin remove $cx_other@$MARKETPLACE_NAME"
+	elif printf '%s\n' "$cx_plugins" | ID=$cx_other@$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["ID"] && $2 != "false" { found = 1 } END { exit !found }'; then
 		next_step "Codex also has $cx_other, so every prompt would be captured twice: codex plugin remove $cx_other@$MARKETPLACE_NAME"
 	fi
 	if [ "$LOCAL" = 1 ]; then
@@ -886,62 +967,248 @@ codex_approval_step() {
 	next_step "Approve MyBoard's hooks once in Codex: start codex and choose \"Trust all and continue\" when it says \"Hooks need review\" (or trust them in /hooks). Codex runs no hook until you do, codex exec never asks, and MyBoard does not approve them for you."
 }
 
-# codex_mcp_url: the url of the MCP server Codex calls myboard, or nothing when it has none
+# codex_mcp_url: the url of the MCP server Codex calls myboard, or nothing when it has none. A
+# plugin's server counts: Codex lists it under the same name.
 codex_mcp_url() {
 	cm_json=$(codex_cli mcp get myboard --json 2> /dev/null) || return 0
 	printf '[%s]' "$cm_json" | json_rows '' transport.url
 }
 
-codex_quiet() { codex_cli "$@" > /dev/null; }
+# codex_loads: can Codex still read its config? (codex mcp list fails when config.toml does not
+# parse; with no myboard server, codex mcp get fails either way)
+codex_loads() { codex_cli mcp list --json > /dev/null 2>&1; }
 
-# codex_add_server CONFIG URL: append [mcp_servers.myboard] at URL to CONFIG, and keep it only if
-# Codex then reads it back, so a config.toml Codex could no longer load is put back byte for byte
-codex_add_server() {
-	ca_file=$1
+# codex_table URL: the [mcp_servers.myboard] table MyBoard writes into config.toml for URL
+codex_table() {
+	printf '[mcp_servers.myboard]\nurl = "%s"\n' "$1"
+	for ct_tool in $CODEX_APPROVED_TOOLS; do
+		printf 'tools.%s.approval_mode = "approve"\n' "$ct_tool"
+	done
+}
+
+# codex_server MODE CONFIG [GAP]: the myboard MCP server's lines in CONFIG, Codex's config.toml:
+# every [mcp_servers.myboard] or [mcp_servers.myboard.<…>] header, and each line under one that
+# is neither blank nor a comment.
+#   lines  print those lines
+#   pairs  print each setting among them as NAME = VALUE, NAME from mcp_servers.myboard down and
+#          the blanks around = and the dots cut, one a line, sorted: what codex_holds compares,
+#          the same however Codex has written the table out (as a sub-table, in another order)
+#   drop   print CONFIG without them. The blank and comment lines among them stay: they may be the
+#          person's, and they are nothing to TOML. GAP is what codex_put_server put before the
+#          table: 1 a blank line, which goes too when it is still there; 2 also the line end it
+#          gave a last line that had none, which goes when nothing is left after that line; 0
+#          nothing. Only for a table codex_holds says is all MyBoard's.
+# Text, not `codex mcp remove`: Codex rewrites config.toml with toml_edit, which counts the blank
+# and comment lines before a table as part of it, so removing the table took the person's
+# comments above it, and it writes every other MCP server's table out again from its parsed
+# config (core/src/config/edit.rs, replace_mcp_servers). A line is a header when its first
+# character but blanks is [. Exits 3, printing nothing, when CONFIG has no [mcp_servers.myboard].
+codex_server() {
+	cs_endnl=1
+	[ ! -s "$2" ] || [ -z "$(tail -c 1 "$2")" ] || cs_endnl=0
+	MODE=$1 GAP=${3:-0} ENDNL=$cs_endnl awk '
+		function trim(t) { sub(/^[ \t]+/, "", t); sub(/[ \t\r]+$/, "", t); return t }
+		{ line[NR] = $0 }
+		END {
+			blank = "^[ \t\r]*(#.*)?$"
+			for (i = 1; i <= NR; i++) {
+				l = line[i]
+				if (l ~ /^[ \t]*\[/) {
+					inside = (l ~ /^[ \t]*\[\[?[ \t]*mcp_servers[ \t]*\.[ \t]*myboard[ \t]*[].]/)
+					if (inside) {
+						sub_ = l
+						sub(/^[ \t]*\[\[?[ \t]*mcp_servers[ \t]*\.[ \t]*myboard[ \t]*/, "", sub_)
+						sub(/\].*$/, "", sub_)
+						gsub(/[ \t]/, "", sub_)
+						sub(/^\./, "", sub_)
+					}
+				}
+				if (inside && l !~ blank) {
+					cut[i] = 1
+					if (!table && l ~ /^[ \t]*\[[ \t]*mcp_servers[ \t]*\.[ \t]*myboard[ \t]*\]/) table = i
+					if (l !~ /^[ \t]*\[/) {
+						eq = index(l, "=")
+						name = eq ? trim(substr(l, 1, eq - 1)) : trim(l)
+						gsub(/[ \t]*\.[ \t]*/, ".", name)
+						pair[++pairs] = (sub_ != "" ? sub_ "." : "") name " = " (eq ? trim(substr(l, eq + 1)) : "")
+					}
+				}
+			}
+			if (!table) exit 3
+			if (ENVIRON["MODE"] == "lines") {
+				for (i = 1; i <= NR; i++) if (cut[i]) print line[i]
+				exit 0
+			}
+			if (ENVIRON["MODE"] == "pairs") {
+				for (i = 2; i <= pairs; i++) for (j = i; j > 1 && pair[j - 1] > pair[j]; j--) { t = pair[j]; pair[j] = pair[j - 1]; pair[j - 1] = t }
+				for (i = 1; i <= pairs; i++) print pair[i]
+				exit 0
+			}
+			gap = ENVIRON["GAP"] + 0
+			if (gap >= 1 && table > 1 && line[table - 1] == "") { cut[table - 1] = 1; sep = table - 1 }
+			for (i = 1; i <= NR; i++) if (!cut[i]) last = i
+			for (i = 1; i <= last; i++) {
+				if (cut[i]) continue
+				end = "\n"
+				if (i == last && ((i == NR && ENVIRON["ENDNL"] == 0) || (gap == 2 && sep && i == sep - 1))) end = ""
+				printf "%s%s", line[i], end
+			}
+		}' "$2"
+}
+
+# codex_pairs URL [url]: the settings MyBoard writes for URL, as `codex_server pairs` prints them;
+# with "url", those of its table before bugs/1088, the url alone
+codex_pairs() {
+	{
+		printf 'url = "%s"\n' "$1"
+		[ "${2:-}" = url ] || for cp_tool in $CODEX_APPROVED_TOOLS; do
+			printf 'tools.%s.approval_mode = "approve"\n' "$cp_tool"
+		done
+	} | awk '{ pair[NR] = $0 } END { for (i = 2; i <= NR; i++) for (j = i; j > 1 && pair[j - 1] > pair[j]; j--) { t = pair[j]; pair[j] = pair[j - 1]; pair[j - 1] = t }; for (i = 1; i <= NR; i++) print pair[i] }'
+}
+
+# codex_holds CONFIG URL [old | within]: does CONFIG's [mcp_servers.myboard] hold exactly the
+# settings MyBoard writes for URL, however Codex has written them out, and nothing else but blank
+# and comment lines?
+#   old     either those or the url alone, the table of an installer from before bugs/1088 (whose
+#           record line has no <US>GAP: every line with one was written with the approval)
+#   within  only settings MyBoard writes for URL, maybe not all of them: a line the person took
+#           out leaves the rest MyBoard's, to take out
+# A setting the person added or changed makes it theirs too, and MyBoard then neither rewrites
+# it nor takes it out; one they took out is theirs to have taken out, so it is not put back.
+codex_holds() {
+	ch_has=$(codex_server pairs "$1") || return 1
+	ch_want=$(codex_pairs "$2")
+	[ "$ch_has" = "$ch_want" ] && return 0
+	case ${3:-} in
+		old) [ "$ch_has" = "$(codex_pairs "$2" url)" ] ;;
+		within)
+			printf '%s\n' "$ch_has" | while IFS= read -r ch_pair; do
+				printf '%s\n' "$ch_want" | grep -q -x -F -- "$ch_pair" || exit 1
+			done
+			;;
+		*) return 1 ;;
+	esac
+}
+
+# codex_put_server CONFIG URL RECORD: make MyBoard's myboard server in CONFIG the one at URL,
+# with CODEX_APPROVED_TOOLS approved. The table is appended after a blank line. With RECORD (its
+# codex-mcp line), the table MyBoard wrote before, which codex_holds has said is all MyBoard's, is
+# taken out first, so one board's server is ever there. It is kept only if Codex then reads it
+# back at URL, so a config.toml Codex could no longer load is put back byte for byte.
+codex_put_server() {
+	cp_file=$1
 	if [ "$DRY_RUN" = 1 ]; then
-		say "  would: add [mcp_servers.myboard] (url $2) to $ca_file"
+		say "  would: put [mcp_servers.myboard] (url $2) in $cp_file"
 		return 0
 	fi
-	ca_new=0
-	[ -e "$ca_file" ] || ca_new=1
-	[ "$ca_new" = 0 ] || ensure_dir "$(dirname "$ca_file")" codex || return 1
-	ca_tmp=$ca_file.myboard-tmp.$$
-	ca_orig=$ca_file.myboard-orig.$$
-	pending_add "$ca_tmp"
-	pending_add "$ca_orig"
-	if ! if [ "$ca_new" = 1 ]; then
-		(umask 077 && printf '[mcp_servers.myboard]\nurl = "%s"\n' "$2" > "$ca_tmp")
-	else
-		cp -p "$ca_file" "$ca_orig" && cp -p "$ca_file" "$ca_tmp" && {
-			[ ! -s "$ca_file" ] || { [ -z "$(tail -c 1 "$ca_file")" ] || printf '\n'; printf '\n'; }
-			printf '[mcp_servers.myboard]\nurl = "%s"\n' "$2"
-		} >> "$ca_tmp"
-	fi; then
-		rm -f "$ca_tmp" "$ca_orig"
-		pending_done "$ca_tmp"
-		pending_done "$ca_orig"
-		warn "could not write $ca_file"
+	cp_new=0
+	[ -e "$cp_file" ] || cp_new=1
+	[ "$cp_new" = 0 ] || ensure_dir "$(dirname "$cp_file")" codex || return 1
+	cp_tmp=$cp_file.myboard-tmp.$$
+	cp_orig=$cp_file.myboard-orig.$$
+	pending_add "$cp_tmp"
+	pending_add "$cp_orig"
+	cp_gap=0
+	cp_old=
+	case $3 in *"$US"*) cp_old=${3#*"$US"} ;; ?*) cp_old=1 ;; esac
+	if ! {
+		if [ "$cp_new" = 1 ]; then
+			(umask 077 && : > "$cp_tmp")
+		else
+			cp -p "$cp_file" "$cp_orig" && cp -p "$cp_file" "$cp_tmp" &&
+				if [ -n "$cp_old" ]; then codex_server drop "$cp_file" "$cp_old" > "$cp_tmp"; fi
+		fi && {
+			if [ -s "$cp_tmp" ]; then
+				cp_gap=1
+				[ -z "$(tail -c 1 "$cp_tmp")" ] || cp_gap=2
+			fi
+			case $cp_gap in 1) printf '\n' ;; 2) printf '\n\n' ;; esac
+			codex_table "$2"
+		} >> "$cp_tmp"
+	}; then
+		rm -f "$cp_tmp" "$cp_orig"
+		pending_done "$cp_tmp"
+		pending_done "$cp_orig"
+		warn "could not write $cp_file"
 		return 1
 	fi
-	ca_before=$(safety_of "$ca_file")
-	commit_file "$ca_tmp" "$ca_file" first || {
-		rm -f "$ca_orig"
-		pending_done "$ca_orig"
-		warn "could not write $ca_file"
+	cp_before=$(safety_of "$cp_file")
+	if [ "$cp_new" = 1 ]; then restore_set "" "$cp_file"; else restore_set "$cp_orig" "$cp_file"; fi
+	commit_file "$cp_tmp" "$cp_file" first || {
+		restore_clear
+		rm -f "$cp_orig"
+		pending_done "$cp_orig"
+		warn "could not write $cp_file"
 		return 1
 	}
-	if [ "$(codex_mcp_url)" != "$2" ]; then
-		if [ "$ca_new" = 1 ]; then rm -f "$ca_file"; else mv -f "$ca_orig" "$ca_file"; fi
-		pending_done "$ca_orig"
-		# The file is as it was, so a safety copy taken of it just now is not needed.
-		[ "$SAFETY" = "$ca_before" ] || [ "$SAFETY" = - ] || rm -f "$SAFETY"
-		warn "Codex could not read $ca_file with MyBoard's [mcp_servers.myboard] added, so it is back as it was"
+	# A safety copy taken just now goes as well if the file is put back.
+	[ "$SAFETY" = "$cp_before" ] || [ "$SAFETY" = - ] || pending_add "$SAFETY"
+	if [ "$(codex_mcp_url)" = "$2" ]; then
+		if { [ "$cp_new" = 0 ] || record codex newfile "$cp_file"; } && record codex codex-mcp "$cp_file" "$SAFETY" "$2$US$cp_gap"; then
+			restore_clear
+			rm -f "$cp_orig"
+			pending_done "$cp_orig"
+			[ "$SAFETY" = "$cp_before" ] || pending_done "$SAFETY"
+			say "  put [mcp_servers.myboard] (url $2) in $cp_file"
+			return 0
+		fi
+		cp_why="MyBoard could not record it"
+	else
+		cp_why="Codex could not read it with MyBoard's [mcp_servers.myboard] in it"
+	fi
+	if [ "$cp_new" = 1 ]; then rm -f "$cp_file"; else mv -f "$cp_orig" "$cp_file"; fi
+	restore_clear
+	pending_done "$cp_orig"
+	# The file is as it was, so a safety copy taken of it just now is not needed.
+	if [ "$SAFETY" != "$cp_before" ] && [ "$SAFETY" != - ]; then
+		rm -f "$SAFETY"
+		pending_done "$SAFETY"
+	fi
+	warn "$cp_why, so $cp_file is back as it was"
+	return 1
+}
+
+# codex_drop_server CONFIG GAP URL: take MyBoard's myboard server, at URL, out of CONFIG
+# (codex_server drop), keeping the result only if Codex still reads it and no longer has a
+# myboard server at URL; else CONFIG is put back as it was
+codex_drop_server() {
+	if [ "$DRY_RUN" = 1 ]; then
+		say "  would: take [mcp_servers.myboard] out of $1"
+		return 0
+	fi
+	cd_tmp=$1.myboard-tmp.$$
+	cd_orig=$1.myboard-orig.$$
+	pending_add "$cd_tmp"
+	pending_add "$cd_orig"
+	cp -p "$1" "$cd_orig" && cp -p "$1" "$cd_tmp" && codex_server drop "$1" "$2" > "$cd_tmp"
+	cd_status=$?
+	[ "$cd_status" -ne 0 ] || restore_set "$cd_orig" "$1"
+	if [ "$cd_status" -eq 0 ] && mv -f "$cd_tmp" "$1"; then
+		pending_done "$cd_tmp"
+		if codex_loads && [ -z "$(codex_server lines "$1")" ] && [ "$(codex_mcp_url)" != "$3" ]; then
+			restore_clear
+			rm -f "$cd_orig"
+			pending_done "$cd_orig"
+			say "  took [mcp_servers.myboard] out of $1"
+			return 0
+		fi
+		mv -f "$cd_orig" "$1"
+		restore_clear
+		pending_done "$cd_orig"
+		warn "Codex could not read $1 with MyBoard's [mcp_servers.myboard] taken out, so it is back as it was; take the table out by hand"
 		return 1
 	fi
-	rm -f "$ca_orig"
-	pending_done "$ca_orig"
-	[ "$ca_new" = 0 ] || record codex newfile "$ca_file" || return 1
-	say "  added [mcp_servers.myboard] to $ca_file"
+	restore_clear
+	rm -f "$cd_tmp" "$cd_orig"
+	pending_done "$cd_tmp"
+	pending_done "$cd_orig"
+	if [ "$cd_status" -eq 3 ]; then
+		warn "Codex reads a myboard MCP server that is not an [mcp_servers.myboard] table in $1, so it stays; take it out by hand"
+	else
+		warn "could not write $1"
+	fi
+	return 1
 }
 
 # Codex without its plugin, for a board the plugin does not name (plugin_routes): the myboard
@@ -949,7 +1216,9 @@ codex_add_server() {
 # where Codex reads a person's skills. `codex mcp add --url` would write the same table, but on a
 # board that offers OAuth it then opens a browser and waits up to 300 s for a sign-in
 # (cli/src/mcp_cmd.rs), which would stall an install an agent runs. So the table is written
-# here, checked with `codex mcp get` before and after, and taken back with `codex mcp remove`.
+# here, checked with `codex mcp get` before and after, and taken back line by line
+# (codex_server). A table holding a setting MyBoard did not write is the person's as well:
+# MyBoard then neither rewrites it nor takes it out (codex_holds).
 install_codex_config() {
 	cg_action="mcp myboard, no plugin"
 	cg_home=${CODEX_HOME:-$HOME/.codex}
@@ -962,24 +1231,48 @@ install_codex_config() {
 		next_step "Codex has MyBoard's plugin, which names $PLUGIN_ORIGIN or the Mac app, not $BOARD_ORIGIN: remove it (codex plugin remove myboard@myboard, or myboard-local@myboard) and run this again."
 		return 1
 	fi
+	if ! codex_loads; then
+		row codex yes "$cg_action" "stopped: Codex cannot read its config"
+		next_step "Codex cannot read $cg_config now (codex mcp list fails), so MyBoard changes nothing in it: fix it, then run this again."
+		return 1
+	fi
 	cg_has=$(codex_mcp_url)
-	cg_mine=$(record_get codex-mcp "$cg_config" 5)
+	cg_record=$(record_get codex-mcp "$cg_config" 5)
+	cg_mine=${cg_record%%"$US"*}
+	cg_form=
+	case $cg_record in *"$US"*) ;; ?*) cg_form=old ;; esac
 	cg_result=connected
-	if [ "$cg_has" = "$cg_url" ]; then
+	if [ -n "$cg_has" ] && [ "$cg_has" != "$cg_mine" ]; then
+		if [ "$cg_has" != "$cg_url" ]; then
+			row codex yes "$cg_action" "stopped: another myboard MCP server"
+			next_step "Codex already has an MCP server named myboard ($cg_has), not MyBoard's. Keep it, or remove it (codex mcp remove myboard) and run this again."
+			return 1
+		fi
 		say "  Codex already has the board's MCP server"
 		cg_result="already connected"
-	elif [ -n "$cg_has" ] && [ "$cg_has" != "$cg_mine" ]; then
-		row codex yes "$cg_action" "stopped: another myboard MCP server"
-		next_step "Codex already has an MCP server named myboard ($cg_has), not MyBoard's. Keep it, or remove it (codex mcp remove myboard) and run this again."
-		return 1
-	else
-		# What is there now is one MyBoard added for another board: it makes way.
-		[ -z "$cg_has" ] || act "codex mcp remove myboard (it named $cg_has)" codex_quiet mcp remove myboard || return 1
-		codex_add_server "$cg_config" "$cg_url" || {
+	elif [ -n "$cg_has" ] && codex_holds "$cg_config" "$cg_url"; then
+		say "  Codex already has the board's MCP server"
+		cg_result="already connected"
+	elif [ -n "$cg_has" ] && codex_holds "$cg_config" "$cg_mine" "$cg_form"; then
+		# Exactly what MyBoard wrote, for another board or before bugs/1088: one table for this
+		# board takes its place.
+		codex_put_server "$cg_config" "$cg_url" "$cg_record" || {
 			row codex yes "$cg_action" "failed to add the MCP server"
 			return 1
 		}
-		record codex codex-mcp "$cg_config" "$SAFETY" "$cg_url"
+	elif [ -n "$cg_has" ]; then
+		say "  Codex's [mcp_servers.myboard] in $cg_config is not as MyBoard wrote it (a setting added, changed or taken out), so MyBoard leaves it as it is"
+		if [ "$cg_mine" != "$cg_url" ]; then
+			row codex yes "$cg_action" "stopped: MyBoard's server was changed"
+			next_step "$(codex_edited_note "$cg_config" "$cg_mine" "$cg_url")"
+			return 1
+		fi
+		cg_result="already connected, as you changed it"
+	else
+		codex_put_server "$cg_config" "$cg_url" "" || {
+			row codex yes "$cg_action" "failed to add the MCP server"
+			return 1
+		}
 	fi
 	merge_json "$cg_home/hooks.json" '{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"mcp_tool","server":"myboard","tool":"board_capture","input":{"prompt":"${prompt}","session_id":"${session_id}","cwd":"${cwd}","client":"codex"},"timeout":15}]}],"Stop":[{"hooks":[{"type":"mcp_tool","server":"myboard","tool":"board_stop","input":{"session_id":"${session_id}","stop_hook_active":"${stop_hook_active}","client":"codex"},"timeout":15}]}]}}' codex || return 1
 	install_skill "$HOME/.agents/skills/myboard" codex || return 1
@@ -990,18 +1283,95 @@ install_codex_config() {
 	row codex yes "$cg_action" "$cg_result"
 }
 
-undo_codex_mcp() { # CONFIG SAFETY URL: the myboard server MyBoard added to Codex's config.toml
+codex_edited_note() { # CONFIG MINE URL
+	printf '%s\n' "Codex's myboard server in $1 is the one MyBoard added for $2, changed since (a setting added, changed or taken out), so it is not replaced by one for $3: take [mcp_servers.myboard] out of $1 by hand, then run this again."
+}
+
+# codex_preflight: refuse, before anything changes, the switch install_codex_config would stop at
+# (Codex's myboard server is MyBoard's for another board, changed since by the person). Stopping
+# only there would leave the credentials file, which hook.sh reads, naming the new board while
+# Codex still answers from the old one.
+codex_preflight() {
+	[ "$CX_ROUTE" = config ] && selected codex && detect_codex || return 0
+	cf_config=$(resolve_path "${CODEX_HOME:-$HOME/.codex}/config.toml") || return 0
+	cf_record=$(record_get codex-mcp "$cf_config" 5)
+	cf_mine=${cf_record%%"$US"*}
+	[ -n "$cf_mine" ] && [ "$cf_mine" != "$BOARD_ORIGIN/api/mcp" ] && [ "$(codex_mcp_url)" = "$cf_mine" ] || return 0
+	cf_form=
+	case $cf_record in *"$US"*) ;; *) cf_form=old ;; esac
+	codex_holds "$cf_config" "$cf_mine" "$cf_form" ||
+		die "nothing was changed. $(codex_edited_note "$cf_config" "$cf_mine" "$BOARD_ORIGIN/api/mcp")"
+}
+
+# codex_config_takeback: before Codex gets MyBoard's plugin, take back what install_codex_config
+# added for a board connected without it: its myboard server in config.toml would take the place
+# of the plugin's (a config.toml server wins over a plugin's of the same name:
+# codex-mcp/src/catalog.rs), and its two hooks would fire beside the plugin's two. Any one of its
+# three record lines (the server, the hooks, the skill) calls for it. The server's line goes last,
+# once the hooks and the skill are out too, so a takeback that stops half way is taken up again by
+# the next run instead of being skipped. CT_WOULD is 1 when a dry run would take something back.
+codex_config_takeback() {
+	CT_WOULD=0
+	ct_home=${CODEX_HOME:-$HOME/.codex}
+	ct_config=$(resolve_path "$ct_home/config.toml") || return 1
+	ct_hooks=$(resolve_path "$ct_home/hooks.json") || return 1
+	ct_skill=$(resolve_path "$HOME/.agents/skills/myboard/SKILL.md") || return 1
+	ct_mcp=$(record_get codex-mcp "$ct_config" 2)
+	[ -n "$ct_mcp$(record_get json "$ct_hooks" 2)$(record_get file "$ct_skill" 2)" ] || return 0
+	ct_was=$(record_get codex-mcp "$ct_config" 5)
+	ct_was=${ct_was%%"$US"*}
+	ct_was=${ct_was:-the board before}
+	if [ "$DRY_RUN" = 1 ]; then
+		CT_WOULD=1
+		say "  would: take back what MyBoard added to connect Codex to $ct_was without the plugin: the myboard server in $ct_config, its two hooks in $ct_hooks and the skill in $ct_skill"
+		return 0
+	fi
+	say "  taking back what MyBoard added to connect Codex to $ct_was without the plugin"
+	if [ -n "$ct_mcp" ]; then
+		undo_line codex codex-mcp "$ct_config" "$(record_get codex-mcp "$ct_config" 4)" "$(record_get codex-mcp "$ct_config" 5)" || return 1
+	fi
+	take_back json "$ct_hooks" && take_back newfile "$ct_hooks" && take_back file "$ct_skill" || return 1
+	[ -z "$ct_mcp" ] || record_drop codex-mcp "$ct_config"
+}
+
+# codex_shadowed CONFIG PLUGINS: is there an MCP server named myboard that is not one of MyBoard's
+# plugins, which would answer in the plugin's place? One in CONFIG always would; and while
+# PLUGINS (codex plugin list rows) has neither MyBoard plugin on, any myboard server Codex lists
+# is another. Prints its url.
+codex_shadowed() {
+	cs_url=$(codex_mcp_url)
+	[ -n "$cs_url" ] || return 1
+	if codex_server lines "$1" > /dev/null ||
+		! printf '%s\n' "$2" | awk -F "$TAB" '($1 == "myboard@myboard" || $1 == "myboard-local@myboard") && $2 != "false" { found = 1 } END { exit !found }'; then
+		printf '%s\n' "$cs_url"
+		return 0
+	fi
+	return 1
+}
+
+undo_codex_mcp() { # CONFIG SAFETY URL<US>GAP: the myboard server MyBoard added to Codex's config.toml
 	need_codex "the myboard MCP server in $1" || return 1
 	uc_now=$(resolve_path "${CODEX_HOME:-$HOME/.codex}/config.toml") || return 1
 	if [ "$uc_now" != "$1" ]; then
 		warn "Codex now reads $uc_now, not $1, so the myboard MCP server in $1 stays; take it out by hand"
 		return 1
 	fi
+	if ! codex_loads; then
+		warn "Codex cannot read $1 now, so the myboard MCP server in it stays; take it out by hand"
+		return 1
+	fi
+	uc_url=${3%%"$US"*}
+	uc_gap=1
+	case $3 in *"$US"*) uc_gap=${3#*"$US"} ;; esac
 	uc_has=$(codex_mcp_url)
 	if [ -z "$uc_has" ]; then
 		say "  the myboard MCP server was already gone from $1"
-	elif [ "$uc_has" = "$3" ]; then
-		act "codex mcp remove myboard" codex_quiet mcp remove myboard || return 1
+	elif [ "$uc_has" = "$uc_url" ]; then
+		if ! codex_holds "$1" "$uc_url" within; then
+			warn "kept [mcp_servers.myboard] in $1: it holds settings MyBoard did not write, and MyBoard takes out no line it cannot tell is its own; take the table out by hand"
+			return 1
+		fi
+		codex_drop_server "$1" "$uc_gap" "$uc_url" || return 1
 	else
 		say "  kept the myboard MCP server in $1: it changed after install"
 	fi
@@ -1557,6 +1927,7 @@ main_install() {
 		ask_token
 		board_settings
 	fi
+	codex_preflight
 	confirm
 
 	# The origin and token are checked to hold no quote or backslash, so they can go into the

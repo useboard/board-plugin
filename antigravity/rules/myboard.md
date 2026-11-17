@@ -9,5 +9,7 @@ MyBoard is connected through the `myboard` MCP server. Antigravity has no hook t
 prompts, so you record them yourself:
 
 - Before any other board tool, call `board_open({folder: "<the workspace folder>"})` once.
+- Then, at the start of every session, call `memory_recall()` with no arguments: the project's
+  shared memory, every fact in force, pinned first. Follow it.
 - Call `board_log({text})` once for each request the person makes, not once per message.
 - File each request as the `myboard` skill says, and close it with `board_request_close`.

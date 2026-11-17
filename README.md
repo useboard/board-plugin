@@ -56,7 +56,10 @@ says "Hooks need review" (or trust them in `/hooks`). Codex runs no hook until y
 
 The plugin carries the skill, the `myboard` MCP server and two hooks: `UserPromptSubmit` calls
 `board_capture` and `Stop` calls `board_stop`, both `mcp_tool` calls to the plugin's server,
-which Codex names plainly `myboard`.
+which Codex names plainly `myboard`. The server approves `board_write`, which edits a record
+and moves its card (a status change), so Codex runs it without asking, and so can `codex exec`,
+which never asks and would refuse it. Codex still asks before `board_move`, which can also move
+a whole folder to the trash, and before the tools that reach outside the board.
 
 With the MyBoard Mac app, install `myboard-local@myboard` instead and skip the login: its server
 reads the token from `~/.myboard/credentials` (always that path: Codex gives the helper no
@@ -150,13 +153,26 @@ A board you host serves its own installer at `<origin>/install`. The plugins in 
 - **Claude Code** gets the marketplace that board serves, `<origin>/plugin/marketplace.json`,
   whose plugin names the board.
 - **Codex** gets no plugin, because it adds marketplaces only from git or a folder. Instead:
-  - `[mcp_servers.myboard]` is added to `~/.codex/config.toml`;
+  - `[mcp_servers.myboard]` is added to `~/.codex/config.toml`, with `board_write` approved as
+    the plugin approves it;
   - the plugin's two hooks go in `~/.codex/hooks.json`, and the skill in `~/.agents/skills/myboard`;
   - then sign in with `codex mcp login myboard`, and approve the hooks once.
+  - A change you make to that table (a setting added, changed or taken out) is yours: a run
+    again leaves the table as it is, and says so.
+  - Run the installer of another board later and these make way: that board's server replaces
+    this one, or, for the board the plugins name, all three come out before the plugin goes in.
+    A table you changed is not replaced: the installer stops before changing anything, and says
+    so.
 - **An http board** (other than the Mac app, which is `--local`) is refused while Claude Code or
   Codex is in the run, because Claude Code installs plugins only over https. Name the apps that
   need no plugin with `--only`.
 - **`--marketplace`**, when you give it, is used as it is.
+
+Between the cloud plugin and `myboard-local` (`--local`), the one MyBoard installed before makes
+way, in Claude Code and in Codex, so a prompt is captured once; one you installed yourself stays,
+and the installer says how to remove it. An MCP server named `myboard` of your own in
+`~/.codex/config.toml` would answer in place of the Codex plugin's, so the installer stops there
+and says so.
 
 `--token <token>` works too, but the token then lands in your shell history and shows in `ps`
 while the installer runs: prefer `--token-file` or the prompt. `sh install.sh --help` lists the
@@ -167,6 +183,10 @@ What it adds is recorded in `~/.myboard/installed`, and `--uninstall` takes back
 - in a JSON file, the keys and array items it added, unless you changed them since (those stay,
   and it says so); a value it replaced gets the old one back;
 - in a YAML, TOML, Markdown or `.env` file, the block between its marker lines;
+- in Codex's `config.toml`, the `[mcp_servers.myboard]` table it added, and the blank line before
+  it, when every setting in the table is one MyBoard wrote (as it wrote it, or as Codex wrote it
+  back; one you took out may be missing): its lines go, and every other line and comment stays.
+  A table holding a setting of yours stays whole, and it says so;
 - in Hermes's `config.yaml`, the `mcp_servers.myboard` and `hooks.pre_llm_call` it set, with
   `hermes config unset`, unless you changed them since;
 - a file it wrote whole is deleted if unchanged, else kept aside as `<file>.<time>.yours`.
@@ -177,8 +197,9 @@ cannot rewrite without losing something (comments, duplicate keys, numbers that 
 rewritten, markers that are not one pair) is refused and left as it is.
 
 `hook.sh <event> <client>` is how apps whose hooks run a command reach the board. It reads the
-hook's JSON on stdin, posts it to `<origin>/api/agents/hook`, prints the board's answer (or `{}`),
-and always exits 0, so a board that is down never breaks the app. It sends at most 256 KB and
+hook's JSON on stdin, posts it to `<origin>/api/agents/hook`, prints the board's answer (or `{}`;
+Cursor's prompt hook gets `{"continue":true}`), and always exits 0, so a board that is down never
+breaks the app. It sends at most 256 KB and
 waits 5 s for the answer. From Hermes it sends up to 8 MB and waits 9 s: Hermes's payload
 carries the whole conversation (the board reads only its last user turn), and Hermes allows its
 hook 10 s.

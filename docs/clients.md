@@ -21,8 +21,10 @@ is marked:
 
 `hook.sh <event> <client>` posts the app's hook JSON unchanged to
 `<origin>/api/agents/hook?event=<event>&client=<client>` with the bearer token, and prints the
-board's answer, or `{}` when anything fails. So for every command-hook app below, **the board's
-answer is exactly what the app reads**, in that app's own shape. It sends a payload of up to
+board's answer, or, when anything fails, `{}`. Cursor's `beforeSubmitPrompt` (`prompt cursor`)
+gets `{"continue":true}` instead, because Cursor documents no `{}` answer there. So for every
+command-hook app below, **the board's answer is exactly what the app reads**, in that app's own
+shape. It sends a payload of up to
 256 KB, or up to 8 MB when `client=hermes`; a larger one is not sent, and the app gets `{}`. It
 gives the board 2 s to connect and 5 s in all to answer, or 9 s for Hermes.
 
@@ -169,23 +171,77 @@ plugin uses only UserPromptSubmit and Stop.
 On Stop, `{"systemMessage":"…"}` shows a warning to the person and does not continue the turn (a
 quiet-mode reminder). Codex has no continuation cap.
 
+**Tool approval** (`bugs/1088`). Codex asks the person before it calls an MCP tool whose
+annotations say destructive, or, unless they say read-only, open-world; `codex exec`, whose approval
+policy is "never", refuses such a call instead (Source: `core/src/mcp_tool_call.rs`,
+`requires_mcp_tool_approval`). A tool whose `approval_mode` is `"approve"` is never asked about, in
+`codex exec` or interactively (`codex-mcp/src/mcp/mod.rs`). So the plugins' `.mcp.json` and the
+installer's `config.toml` table approve `board_write`, which edits a record and changes its status.
+`board_move` keeps the default, so Codex asks before it: it also deletes, moving a record or a
+whole container to `.trash/`. So do the open-world tools (uploads, `board_file_delete`,
+`board_meeting_create`, `board_app_act`). A person's own policy under
+`[plugins."myboard@myboard".mcp_servers.myboard]` can only narrow the plugin's
+(`core-plugins/src/loader.rs`, `restrict_to`).
+
+Proven with 0.160.0 (`codex exec`, a stub model, and a stub MCP server offering the tools with the
+board's annotations), 2026-11-17:
+
+| Server | `board_write`, a status patch | `board_write`, a body edit | `board_move` | `board_upload` |
+|---|---|---|---|---|
+| `url` only (before) | "MCP tool call requires approval, but approval policy is never" | the same | the same | the same |
+| the installer's table | ran | ran | refused, as before | refused, as before |
+| the `myboard` plugin, stamped for the stub | ran | ran | refused, as before | refused, as before |
+
 **Another board** (one the plugins in this repo do not name, at https). Codex adds
 marketplaces only from git or a folder, so it cannot take the marketplace such a board serves.
 `install.sh` connects it without the plugin:
-- it appends `[mcp_servers.myboard]` (`url = "<origin>/api/mcp"`) to `$CODEX_HOME/config.toml`;
+- it appends `[mcp_servers.myboard]` (`url = "<origin>/api/mcp"`, and `board_write` approved) to
+  `$CODEX_HOME/config.toml`, after a blank line;
 - it puts the plugin's two hooks in `$CODEX_HOME/hooks.json` and the skill in
   `~/.agents/skills/myboard`;
-- uninstall takes the server back with `codex mcp remove myboard`.
+- uninstall takes out the table's lines, and the blank line it put before them, and nothing else:
+  blank and comment lines between them stay. It does so only when the table holds exactly the
+  settings MyBoard wrote, as it wrote them or as Codex writes them back (a `tools` sub-table, after
+  a `codex mcp add` or `remove` of another server), or some of them: one the person took out may
+  be missing. A table holding a setting the person added or changed stays whole, with a line
+  saying so. A run again leaves a table the person changed in any of these ways as it is; only a
+  url-only table recorded by an installer from before `bugs/1088` (its record line has no gap
+  field) is written again with the approval.
 
 It does not run `codex mcp add --url`, which writes the same table: when the board offers OAuth,
 that command then opens a browser and waits up to 300 s for a sign-in (`cli/src/mcp_cmd.rs`,
-`DEFAULT_OAUTH_TIMEOUT_SECS`), and would stall an install an agent runs. The table is checked
-with `codex mcp get` before and after; a `config.toml` Codex can no longer read is put back.
+`DEFAULT_OAUTH_TIMEOUT_SECS`), and would stall an install an agent runs. Nor does it run
+`codex mcp remove myboard`: Codex writes `config.toml` with `toml_edit`, which counts the blank
+and comment lines above a table as part of it, so the person's comments above MyBoard's table
+went with it (the C3–C5 review, I1), and it writes every other MCP server's table out again from
+its parsed config (`core/src/config/edit.rs`, `replace_mcp_servers`). The table is checked with
+`codex mcp get` before and after each edit; a `config.toml` Codex can no longer read is put back.
+
+**Switching boards** leaves one connected (the C3–C5 review, I2):
+- to another board connected without the plugin, MyBoard's table is replaced by one for the new
+  board, unless the person changed it: then the installer stops before changing anything, the
+  credentials file included;
+- to a board the plugins name (or `--local`), the table, the two hooks and the skill MyBoard
+  added come out before the plugin goes in. Left in, the `config.toml` server would answer in the
+  plugin server's place, and four hooks would fire. Any one of their three record lines calls for
+  this, and the server's line is dropped last, so a takeback that stops half way is taken up
+  again by the next run; until it completes, the plugin is not added;
+- between `myboard` and `myboard-local`, the one MyBoard installed (on record) is removed once the
+  other is in; one the person installed stays, with a line saying how to remove it;
+- a `myboard` server that is not MyBoard's plugin, in `config.toml` or listed while neither MyBoard
+  plugin is on, would answer in the plugin's place, so the installer stops before the plugin;
+- from the plugin to another board, the installer stops and asks the person to remove the plugin,
+  as before.
 
 Proven with 0.160.0 in a sandbox `CODEX_HOME`:
 - `codex mcp get myboard` reads the server;
 - the app-server's `hooks/list` loads both hooks (`source: user`, `untrusted` until approved);
-- uninstall left `config.toml` byte for byte as it was.
+- install then uninstall left `config.toml` byte for byte as it was (2026-11-17), with a
+  trailing comment, a comment ending the last table, no last line end, CRLF line ends, and a
+  comment above a table;
+- a switch to another such board left one `[mcp_servers.myboard]`, at the new board, and a switch
+  to the plugin left none, no `hooks.json` and no skill; uninstall after either left
+  `config.toml` as it was before the first board.
 
 **Authentication.**
 - Cloud: OAuth, through `codex mcp login myboard`. It finds a plugin's server. Proven: it reached
@@ -230,7 +286,7 @@ Every hook receives:
 | Event (`hook.sh` event) | Adds to the input | Answer |
 |---|---|---|
 | `sessionStart` (`session-start`) | `session_id`, `is_background_agent`, `composer_mode` | `{"additional_context":"…"}` (and optionally `"env"`). Fire-and-forget, and the context is often dropped: staff confirmed a race, 2026-04-09, and it still happened on 3.14.7, 2026-08-03 |
-| `beforeSubmitPrompt` (`prompt`) | `prompt`, `attachments`; a 3.16.17 sample also had `session_id` and `composer_mode` | `{"continue": true}`. It **cannot add context** (staff, 2026-04-24) |
+| `beforeSubmitPrompt` (`prompt`) | `prompt`, `attachments`; a 3.16.17 sample also had `session_id` and `composer_mode` | `{"continue": true}`, which `hook.sh` also prints when the board cannot answer. It **cannot add context** (staff, 2026-04-24) |
 | `stop` (`stop`) | `status` (`completed`, `aborted` or `error`), `loop_count` | `{"followup_message":"…"}`, sent as the next user message, or `{}`. At most 5 follow-ups per script (`loop_limit`). Treat `loop_count > 0` as `stop_hook_active` |
 
 Mapping (A8):
