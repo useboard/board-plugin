@@ -13,3 +13,6 @@ prompts, so you record them yourself:
   shared memory, every fact in force, pinned first. Follow it.
 - Call `board_log({text})` once for each request the person makes, not once per message.
 - File each request as the `myboard` skill says, and close it with `board_request_close`.
+- When you add or remove a top-level app, service, package or data store, and the architecture
+  map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
+  `myboard` skill says.

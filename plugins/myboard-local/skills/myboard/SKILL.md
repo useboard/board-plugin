@@ -6,7 +6,7 @@ description: Use whenever MyBoard's board_* tools are available, or when the per
 # MyBoard
 
 MyBoard is the project board your work is filed to. You reach it through the `board_*` tools.
-Five rules cover almost everything. If no `board_*` tools are available, read "Without the tools".
+Six rules cover almost everything. If no `board_*` tools are available, read "Without the tools".
 
 Hooks can fail without telling you (the board unreachable, not yet authenticated, an expired
 sign-in). Go by what is in your context, never by whether hooks are installed.
@@ -75,6 +75,13 @@ record. If it does not fit, the record is doing two jobs, so split it.
 Every write returns a `banner`. Repeat it to the person in one line. If it starts with
 `⚠ TEAM`, say it out loud before you carry on: everyone in that workspace sees the write.
 
+## 6. Keep the architecture map current
+
+When you add or remove a top-level app, service, package or data store, update the map in
+`canvas/architecture`, but only when the map already has items; an empty map is left for "Draw it"
+on the Architecture page. `board_canvas_draw` adds the new item and its links, and never moves or
+rewrites what is already there. `board_move` to `.trash/<id>.md` takes a removed one off.
+
 ## Without the tools
 
 In Claude Code the tools may be listed as deferred tools named `mcp__plugin_myboard_myboard__board_*`
@@ -104,6 +111,7 @@ not "without the tools". MyBoard is not connected in this app only when no such 
 | `board_create` | A new record or container. Refuses if the path exists. |
 | `board_write` | Edit a record. Needs `base_hash`. |
 | `board_move` | Rename, reparent, or delete via `to: ".trash/<name>"`. |
+| `board_canvas_draw` | Draw items and connections on a canvas. Adds only what is missing. |
 | `board_note` | Narrate what you are doing. Touches no file. |
 | `board_scaffold` | Lay out a starting shape from a template. `dry_run` defaults to true. |
 | `board_log` | Record a request that no hook captured. |

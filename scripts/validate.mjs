@@ -29,7 +29,9 @@
 //      the installer approves when it connects Codex without the plugin (bugs/1088)
 //  10. cursor/install-links.txt is current: both links install <ORIGIN>/api/mcp as myboard; and
 //      the Cursor rule, the Antigravity rule and GEMINI.md have the frontmatter their apps need,
-//      and they and the skill tell the agent to call memory_recall() at the start of a session
+//      and they and the skill tell the agent to call memory_recall() at the start of a session,
+//      and to update the architecture map (canvas/architecture, board_canvas_draw) when it adds or
+//      removes a top-level app, service, package or data store, only when the map already has items
 //
 // The zip's reproducibility is checked by build.mjs, which builds it twice.
 // Usage: node scripts/validate.mjs
@@ -367,6 +369,15 @@ for (const path of ['shared/skills/myboard/SKILL.md', 'cursor/rules/myboard.mdc'
   const text = existsSync(join(repo, path)) ? readFileSync(join(repo, path), 'utf8') : ''
   if (!text.includes('`memory_recall()`')) problem(`${path} does not tell the agent to call memory_recall() at the start of a session`)
   else ok(`${path} names memory_recall() for the start of a session`)
+  // The architecture map stays current (board plans/0059 2.7): whoever adds or removes a top-level
+  // app, service, package or data store updates canvas/architecture, only when the map already has
+  // items (every board scaffolds an empty one, and an empty map is "Draw it"'s to start), and the
+  // skill and every always-loaded rule say so in those words. Not "module": that is any new file.
+  const flat = text.replace(/\s+/g, ' ')
+  if (!text.includes('`canvas/architecture`') || !text.includes('board_canvas_draw')
+    || !flat.includes('a top-level app, service, package or data store') || !flat.includes('already has items')) {
+    problem(`${path} does not tell the agent to update canvas/architecture with board_canvas_draw when it adds or removes a top-level app, service, package or data store, and only when the map already has items`)
+  } else ok(`${path} tells the agent when to keep canvas/architecture current`)
 }
 
 if (problems.length) {

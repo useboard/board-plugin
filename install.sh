@@ -203,7 +203,7 @@ description: Use whenever MyBoard's board_* tools are available, or when the per
 # MyBoard
 
 MyBoard is the project board your work is filed to. You reach it through the `board_*` tools.
-Five rules cover almost everything. If no `board_*` tools are available, read "Without the tools".
+Six rules cover almost everything. If no `board_*` tools are available, read "Without the tools".
 
 Hooks can fail without telling you (the board unreachable, not yet authenticated, an expired
 sign-in). Go by what is in your context, never by whether hooks are installed.
@@ -272,6 +272,13 @@ record. If it does not fit, the record is doing two jobs, so split it.
 Every write returns a `banner`. Repeat it to the person in one line. If it starts with
 `⚠ TEAM`, say it out loud before you carry on: everyone in that workspace sees the write.
 
+## 6. Keep the architecture map current
+
+When you add or remove a top-level app, service, package or data store, update the map in
+`canvas/architecture`, but only when the map already has items; an empty map is left for "Draw it"
+on the Architecture page. `board_canvas_draw` adds the new item and its links, and never moves or
+rewrites what is already there. `board_move` to `.trash/<id>.md` takes a removed one off.
+
 ## Without the tools
 
 In Claude Code the tools may be listed as deferred tools named `mcp__plugin_myboard_myboard__board_*`
@@ -301,6 +308,7 @@ not "without the tools". MyBoard is not connected in this app only when no such 
 | `board_create` | A new record or container. Refuses if the path exists. |
 | `board_write` | Edit a record. Needs `base_hash`. |
 | `board_move` | Rename, reparent, or delete via `to: ".trash/<name>"`. |
+| `board_canvas_draw` | Draw items and connections on a canvas. Adds only what is missing. |
 | `board_note` | Narrate what you are doing. Touches no file. |
 | `board_scaffold` | Lay out a starting shape from a template. `dry_run` defaults to true. |
 | `board_log` | Record a request that no hook captured. |
@@ -324,6 +332,9 @@ are given. Those hooks cannot add to your context, so:
 - Then, at the start of every session, call `memory_recall()` with no arguments: the project's
   shared memory, every fact in force, pinned first. Follow it.
 - File each request as the `myboard` skill says, and close it with `board_request_close`.
+- When you add or remove a top-level app, service, package or data store, and the architecture
+  map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
+  `myboard` skill says.
 - If no `board_*` tool is available, MyBoard is not connected in Cursor: say so.
 MYBOARD_EMBEDDED_CURSOR_RULE
 }
@@ -342,6 +353,9 @@ prompt into the project of the folder you work in. The `myboard` skill has the f
 - File each request where it belongs (a question → ideas, something broken → bugs, work → tasks,
   a choice → decisions), then close it with `board_request_close`.
 - Read before you write: pass the `hash` from `board_read` as `base_hash` to `board_write`.
+- When you add or remove a top-level app, service, package or data store, and the architecture
+  map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
+  `myboard` skill says.
 MYBOARD_EMBEDDED_GEMINI_MD
 }
 
@@ -362,6 +376,9 @@ prompts, so you record them yourself:
   shared memory, every fact in force, pinned first. Follow it.
 - Call `board_log({text})` once for each request the person makes, not once per message.
 - File each request as the `myboard` skill says, and close it with `board_request_close`.
+- When you add or remove a top-level app, service, package or data store, and the architecture
+  map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
+  `myboard` skill says.
 MYBOARD_EMBEDDED_ANTIGRAVITY_RULE
 }
 
