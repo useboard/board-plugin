@@ -2054,7 +2054,7 @@ install_gemini() {
 		cat <<EOF
 {
   "name": "myboard",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "MyBoard: files every request to the project of the folder you work in.",
   "contextFileName": "GEMINI.md",
   "mcpServers": {

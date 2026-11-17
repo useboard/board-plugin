@@ -1,6 +1,6 @@
 {
   "name": "myboard-local",
-  "version": "0.1.1",
+  "version": "1.0.0",
   "description": "MyBoard for Codex, on the MyBoard Mac app's local board (127.0.0.1:4137): the board tools, the filing skill, and hooks that capture each request in the folder you work in.",
   "author": {
     "name": "MyBoard"

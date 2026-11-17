@@ -1,6 +1,6 @@
 {
   "name": "myboard",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "MyBoard for Codex: the board tools over MCP, the filing skill, and hooks that capture each request and bind the folder you work in to its project.",
   "author": {
     "name": "MyBoard"
