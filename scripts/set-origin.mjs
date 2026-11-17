@@ -4,12 +4,15 @@
 //   node scripts/set-origin.mjs <origin>                stamp this repo in place
 //   node scripts/set-origin.mjs <origin> --out <dir>    stamp a copy of the repo in <dir>, for local tests
 //        [--local-origin <origin>]                      ...and point the copy's myboard-local at another board
+//   node scripts/set-origin.mjs <origin> --dry-run      print every change, write nothing (with or without --out)
 //
 // ORIGIN holds the origin currently stamped. Every occurrence of it in README.md, install.sh,
 // installer/**, plugins/myboard/**, codex/myboard/**, docs/**, shared/** and every plugin's
 // skills/** (the copies of shared/, so they cannot drift from it) is replaced with <origin>, and
-// ORIGIN is updated to match. Stamping must undo byte for byte, so it
-// refuses when <origin> already appears in those files for some other reason.
+// ORIGIN is updated to match. So is its HOST where the files name it bare, as prose does
+// ("the plugins in this repo name `board.example`"), matched as a whole host name only. Stamping
+// must undo byte for byte, so it refuses when <origin> or its host already appears in those
+// files for some other reason.
 //
 // myboard-local (plugins/ and codex/) talks to the Mac app at 127.0.0.1:4137 and is never
 // re-pointed in place. Only a --out copy may point it elsewhere, with --local-origin (tests run a
@@ -22,7 +25,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { fileURLToPath } from 'node:url'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
-const USAGE = 'usage: node scripts/set-origin.mjs <origin> [--out <dir> [--local-origin <origin>]]'
+const USAGE = 'usage: node scripts/set-origin.mjs <origin> [--out <dir> [--local-origin <origin>]] [--dry-run]'
 const NOT_COPIED = new Set(['.git', 'node_modules', 'dist', '.DS_Store'])
 const LOCAL_MCPS = [join('plugins', 'myboard-local', '.mcp.json'), join('codex', 'myboard-local', '.mcp.json')]
 
@@ -67,10 +70,15 @@ function realPath(path) {
 const args = process.argv.slice(2)
 const flags = { '--out': null, '--local-origin': null }
 const positional = []
+let dryRun = false
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '-h' || args[i] === '--help') {
     console.log(USAGE)
     process.exit(0)
+  }
+  if (args[i] === '--dry-run') {
+    dryRun = true
+    continue
   }
   if (Object.hasOwn(flags, args[i])) {
     const value = args[++i]
@@ -100,6 +108,26 @@ if (out) {
   }
 }
 
+/** `host` written bare: not inside a longer name (`x.host`, `host.x`, `host-x`), not a prefix of one. */
+function bareHost(host) {
+  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?<![A-Za-z0-9.-])${escaped}(?![A-Za-z0-9-]|\\.[A-Za-z0-9])`, 'g')
+}
+
+/** Every `from` origin becomes `to`, then every bare `from` host becomes `to`'s host. */
+function stamp(text, from, to) {
+  const out = text.split(from).join(to)
+  const [fromHost, toHost] = [new URL(from).host, new URL(to).host]
+  return fromHost === toHost ? out : out.replace(bareHost(fromHost), toHost)
+}
+
+/** How many places `stamp(text, from, …)` changes: [whole origins, bare hosts]. */
+function stampCount(text, from) {
+  const origins = text.split(from).length - 1
+  const hosts = (text.split(from).join('').match(bareHost(new URL(from).host)) ?? []).length
+  return [origins, hosts]
+}
+
 /** [path relative to the repo, new content, what changed] */
 const writes = []
 
@@ -125,14 +153,15 @@ if (next !== current) {
   let total = 0
   for (const file of stampedFiles) {
     const text = readFileSync(file, 'utf8')
-    const stamped = text.split(current).join(next)
-    if (stamped.split(next).join(current) !== text) {
-      fail(`${relative(repo, file)} already contains ${next}, so this stamp could not be undone byte for byte`)
+    const stamped = stamp(text, current, next)
+    if (stamp(stamped, next, current) !== text) {
+      fail(`${relative(repo, file)} already contains ${next} or its host, so this stamp could not be undone byte for byte`)
     }
-    const count = text.split(current).length - 1
-    if (count === 0) continue
-    writes.push([relative(repo, file), stamped, `${count} x ${current} -> ${next}`])
-    total += count
+    const [origins, hosts] = stampCount(text, current)
+    if (origins + hosts === 0) continue
+    const what = [origins ? `${origins} x ${current} -> ${next}` : '', hosts ? `${hosts} x ${new URL(current).host} -> ${new URL(next).host}` : '']
+    writes.push([relative(repo, file), stamped, what.filter(Boolean).join(', ')])
+    total += origins + hosts
   }
   if (total === 0) fail(`no stamped file carries ${current}; is ORIGIN out of date?`)
   writes.push(['ORIGIN', `${next}\n`, `${current} -> ${next}`])
@@ -149,6 +178,11 @@ for (const localMcp of localNext ? LOCAL_MCPS : []) {
 }
 
 const target = out ? resolve(out) : repo
+if (dryRun) {
+  for (const [file, , change] of writes) console.log(`would write ${file}: ${change}`)
+  console.log(writes.length === 0 ? `nothing to change: already ${current}` : `dry run: ${writes.length} file(s) not written`)
+  process.exit(0)
+}
 if (out) {
   cpSync(repo, target, { recursive: true, filter: (src) => src === repo || !NOT_COPIED.has(basename(src)) })
   console.log(`copied ${repo} -> ${target}`)
