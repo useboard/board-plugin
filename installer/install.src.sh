@@ -232,7 +232,7 @@ act_landed() {
 		codex-marketplace) app_has codex marketplace "$ACT_TARGET" ;;
 		hermes-mcp) [ "$(hermes_get mcp_servers.myboard.url)" = "$(json_quote "$ACT_DATA")" ] ;;
 		hermes-hook) hermes_hook_rows pre_llm_call | grep -q -x -F -- "$ACT_DATA" ;;
-		hermes-tool-hook) hermes_hook_rows post_tool_call | grep -q -x -F -- "$ACT_DATA" ;;
+		hermes-tool-hook) hermes_hook_rows post_tool_call | grep -q -x -F -- "${ACT_DATA%%"$US"*}" ;;
 		*) return 1 ;;
 	esac
 }
@@ -360,7 +360,8 @@ checksum() { cksum < "$1" | awk '{ print $1 ":" $2 }'; }
 #                                    GAP was recorded holds the URL alone, and only such a line
 #                                    stands for a table of the URL alone
 #   hermes-mcp CONFIG SAFETY URL, hermes-hook CONFIG SAFETY COMMAND (hooks.pre_llm_call),
-#   hermes-tool-hook CONFIG SAFETY COMMAND (hooks.post_tool_call)  what it set in Hermes's
+#   hermes-tool-hook CONFIG SAFETY COMMAND<US>MATCHER (hooks.post_tool_call; an install from before
+#                                    P4 recorded the COMMAND alone)  what it set in Hermes's
 #                                    config.yaml with `hermes config set`
 #   hermes-left CONFIG SAFETY CKSUM<US>EXISTED  the bytes MyBoard last left config.yaml as (- before
 #                                    its first set lands), and whether the file was there before
@@ -555,7 +556,7 @@ json_engine() {
 	je_out=$3
 	shift 3
 	je_template=-
-	if [ "$je_mode" = merge ]; then
+	if [ "$je_mode" = merge ] || [ "$je_mode" = drop ]; then
 		je_template=$1
 		shift
 	fi
@@ -648,6 +649,81 @@ merge_json() {
 	guard_done
 	[ "$mj_new" = 0 ] || record_drop newfile "$mj_target"
 	warn "could not record the edit of $mj_file, so it is back as it was"
+	return 1
+}
+
+# drop_json FILE PATH APP: take back what MyBoard's record says it added under the dotted PATH in
+# FILE (a setting MyBoard no longer writes there), as --uninstall takes back the rest: what the
+# person changed since stays, and nothing under PATH stays on record. Interrupt-safe as merge_json:
+# the record changes with the file, or the file goes back as it was.
+drop_json() {
+	dj_target=$(resolve_path "$1") || {
+		warn "cannot follow the link $1"
+		return 1
+	}
+	dj_record=$(record_get json "$dj_target" 5)
+	[ -n "$dj_record" ] && [ "$dj_record" != - ] && [ -f "$dj_target" ] || return 0
+	json_backend > /dev/null || {
+		warn "cannot edit $1: node, python3 or osascript is needed"
+		return 1
+	}
+	dj_answer=$(json_engine drop "$dj_target" - "$2" "$dj_record")
+	dj_last=$(printf '%s\n' "$dj_answer" | tail -n 1)
+	case $dj_last in
+		"changed "* | "same "*) ;;
+		*)
+			warn "cannot edit $1: $(engine_error "$dj_last")"
+			return 1
+			;;
+	esac
+	dj_rest=${dj_last#* }
+	# Nothing under PATH on record: nothing to take back.
+	[ "$dj_rest" != "$dj_record" ] || return 0
+	if [ "$DRY_RUN" = 1 ]; then
+		say "  would: take MyBoard's $2 out of $1"
+		return 0
+	fi
+	printf '%s\n' "$dj_answer" | while IFS= read -r dj_line; do
+		case $dj_line in "kept "*) say "  kept ${dj_line#kept } in $1: it changed after install" ;; esac
+	done
+	case $dj_last in
+		"same "*)
+			# Gone from the file already: only the record changes.
+			record "$3" json "$dj_target" "$(record_get json "$dj_target" 4)" "$dj_rest"
+			return
+			;;
+	esac
+	dj_tmp=$dj_target.myboard-tmp.$$
+	pending_add "$dj_tmp"
+	case $(json_engine drop "$dj_target" "$dj_tmp" "$2" "$dj_record" | tail -n 1) in
+		"changed "*) ;;
+		*)
+			rm -f "$dj_tmp"
+			pending_done "$dj_tmp"
+			warn "cannot edit $1: the $JSON_BACKEND JSON tool failed"
+			return 1
+			;;
+	esac
+	guard_edit "$dj_target" || {
+		rm -f "$dj_tmp"
+		pending_done "$dj_tmp"
+		warn "could not write $1"
+		return 1
+	}
+	commit_file "$dj_tmp" "$dj_target" first || {
+		guard_done
+		warn "could not write $1"
+		return 1
+	}
+	guard_landed
+	if record "$3" json "$dj_target" "$SAFETY" "$dj_rest"; then
+		guard_done
+		say "  took MyBoard's $2 out of $1"
+		return 0
+	fi
+	guard_undo
+	guard_done
+	warn "could not record the edit of $1, so it is back as it was"
 	return 1
 }
 
@@ -1566,13 +1642,18 @@ need_codex() { have codex || warn "codex is not on PATH, so $1 stays"; }
 # edits it only through Hermes's own `hermes config set/unset`, one key at a time, and finds its
 # entries again by what they hold. `hermes config get` expands ${VAR} references, so nothing read
 # back is ever written back: a hooks.pre_llm_call or hooks.post_tool_call list that already exists
-# is left to the person. The second hook runs after Hermes's write_file, patch and todo tools
-# (HERMES_TOOLS), so the board sees what the agent wrote and its to-do list.
+# is left to the person. The second hook runs after Hermes's todo tool, so the board sees the
+# to-do list, and for a board on this machine after write_file and patch too (HERMES_TOOLS), so it
+# sees what the agent wrote; a hosted board cannot read the files (board_on_this_machine).
 # The token goes in Hermes's .env as MCP_MYBOARD_API_KEY, the name `hermes mcp add --auth header`
 # gives it, between marker lines (Hermes keeps comment lines in .env). Hermes asks the person once
 # before it runs a new shell hook; MyBoard leaves that question to them.
 HERMES_KEY=MCP_MYBOARD_API_KEY
 HERMES_TOOLS='write_file|patch|todo'
+HERMES_TODO_TOOLS='todo'
+
+# hermes_tools: the tools MyBoard's post_tool_call hook runs after, for this board
+hermes_tools() { if board_on_this_machine; then printf '%s\n' "$HERMES_TOOLS"; else printf '%s\n' "$HERMES_TODO_TOOLS"; fi; }
 
 detect_hermes() { have hermes; }
 need_hermes() { have hermes || warn "hermes is not on PATH, so $1 stays"; }
@@ -1616,7 +1697,7 @@ hermes_dry_run() {
 	marker_block "$hd_home/.env" '# >>> myboard >>>' '# <<< myboard <<<' "$HERMES_KEY=$BOARD_TOKEN" hermes || return 1
 	say "  would: hermes config set mcp_servers.myboard (url $BOARD_ORIGIN/api/mcp), unless Hermes has one"
 	say "  would: hermes config set hooks.pre_llm_call ($(hook_command prompt hermes)), unless Hermes has some"
-	say "  would: hermes config set hooks.post_tool_call ($(hook_command tool hermes), after $HERMES_TOOLS), unless Hermes has some"
+	say "  would: hermes config set hooks.post_tool_call ($(hook_command tool hermes), after $(hermes_tools)), unless Hermes has some"
 	install_skill "$hd_home/skills/myboard" hermes || return 1
 	row hermes yes "mcp myboard + hook" "would connect"
 }
@@ -1709,14 +1790,30 @@ install_hermes() {
 		next_step "  - command: $hm_qcmd"
 		next_step "    timeout: 10"
 	fi
+	hm_tools=$(hermes_tools)
+	hm_tval="[{\"matcher\": \"$hm_tools\", \"command\": $hm_qtcmd, \"timeout\": 10}]"
 	hm_tlist=$(hermes_get hooks.post_tool_call)
 	hm_trows=$(printf '%s' "$hm_tlist" | json_rows '' command)
-	if printf '%s\n' "$hm_trows" | grep -q -x -F -- "$hm_tcmd"; then
+	# MyBoard's own hook: alone in the list, and on record. What MyBoard wrote there is the matcher on
+	# record (an install from before P4 recorded none, and always wrote HERMES_TOOLS) and timeout 10;
+	# an entry that differs from that the person changed, and it is theirs (the P4 review).
+	hm_tdata=$(record_get hermes-tool-hook "$hm_config" 5)
+	hm_twrote=$HERMES_TOOLS
+	case $hm_tdata in *"$US"*) hm_twrote=${hm_tdata#*"$US"} ;; esac
+	hm_tnow=$(printf '%s' "$hm_tlist" | json_rows '' matcher timeout)
+	hm_tmine=no
+	[ "$hm_trows" != "$hm_tcmd" ] || [ -z "$hm_tdata" ] || hm_tmine=yes
+	if [ "$hm_tmine" = yes ] && [ "$hm_tnow" != "$hm_twrote${TAB}10" ]; then
+		say "  kept MyBoard's post_tool_call hook in $hm_config as you changed it (after ${hm_tnow%%"$TAB"*}, timeout ${hm_tnow#*"$TAB"})"
+	elif printf '%s\n' "$hm_trows" | grep -q -x -F -- "$hm_tcmd" && { [ "$hm_tmine" = no ] || [ "$hm_twrote" = "$hm_tools" ]; }; then
 		say "  Hermes already runs MyBoard's tool hook"
-	elif case $hm_tlist in '' | '[]' | null) true ;; *) false ;; esac; then
+	elif [ "$hm_tmine" = yes ] || case $hm_tlist in '' | '[]' | null) true ;; *) false ;; esac; then
+		# A new list; or MyBoard's own hook as MyBoard wrote it, after other tools than this board's
+		# (a board switched between this machine and a hosted one, or an install from before P4): set
+		# whole, as new, since nothing in that list is anyone else's.
 		hermes_safety "$hm_config" || return 1
-		act_recorded hermes hermes-tool-hook "$hm_config" "$SAFETY" "$hm_tcmd" -- \
-			"hermes config set hooks.post_tool_call ($hm_tcmd)" hermes_quiet config set hooks.post_tool_call "[{\"matcher\": \"$HERMES_TOOLS\", \"command\": $hm_qtcmd, \"timeout\": 10}]" || {
+		act_recorded hermes hermes-tool-hook "$hm_config" "$SAFETY" "$hm_tcmd$US$hm_tools" -- \
+			"hermes config set hooks.post_tool_call ($hm_tcmd, after $hm_tools)" hermes_quiet config set hooks.post_tool_call "$hm_tval" || {
 			row hermes yes "$hm_action" "failed to add the tool hook"
 			return 1
 		}
@@ -1725,7 +1822,7 @@ install_hermes() {
 		hm_status=1
 		hm_result="connected; add the hook by hand"
 		next_step "Hermes already has post_tool_call hooks, and MyBoard never rewrites them. Add this under hooks.post_tool_call in $hm_config by hand:"
-		next_step "  - matcher: \"$HERMES_TOOLS\""
+		next_step "  - matcher: \"$hm_tools\""
 		next_step "    command: $hm_qtcmd"
 		next_step "    timeout: 10"
 	fi
@@ -1904,8 +2001,16 @@ install_cursor() {
 	# hooks.json needs "version": 1, which a file of the person's already has: theirs is kept.
 	# An empty file is no config yet, and gets it.
 	# afterFileEdit runs after the agent edits a file, so a record written inside a board gets its
-	# activity line (plans/0059 1.8). Cursor documents no to-do tool, so there is no progress to send.
-	cu_hooks='"hooks":{"sessionStart":[{"$match":"command~{{HOOK}}","command":"{{START}}"}],"beforeSubmitPrompt":[{"$match":"command~{{HOOK}}","command":"{{PROMPT}}"}],"afterFileEdit":[{"$match":"command~{{HOOK}}","command":"{{TOOL}}"}],"stop":[{"$match":"command~{{HOOK}}","command":"{{STOP}}"}]}'
+	# activity line (plans/0059 1.8): for a board on this machine only, which can read the file; a
+	# hosted board's install takes back one an earlier install put in (plans/0059 P4). Cursor
+	# documents no to-do tool, so there is no progress to send.
+	cu_tool=
+	if board_on_this_machine; then
+		cu_tool='"afterFileEdit":[{"$match":"command~{{HOOK}}","command":"{{TOOL}}"}],'
+	else
+		drop_json "$cu_dir/hooks.json" hooks.afterFileEdit cursor || cu_status=1
+	fi
+	cu_hooks='"hooks":{"sessionStart":[{"$match":"command~{{HOOK}}","command":"{{START}}"}],"beforeSubmitPrompt":[{"$match":"command~{{HOOK}}","command":"{{PROMPT}}"}],'$cu_tool'"stop":[{"$match":"command~{{HOOK}}","command":"{{STOP}}"}]}'
 	if [ -s "$(resolve_path "$cu_dir/hooks.json")" ]; then cu_hooks="{$cu_hooks}"; else cu_hooks="{\"version\":1,$cu_hooks}"; fi
 	# An entry is found again by the hook path as its command quotes it (a ' in it becomes '\'').
 	merge_json "$cu_dir/hooks.json" "$cu_hooks" cursor HOOK="$(sh_quote "$HOOK")" START="$(hook_command session-start cursor)" \
@@ -1940,6 +2045,7 @@ install_gemini() {
 		ge_start=$(json_quote "$(hook_command session-start gemini)") &&
 		ge_prompt=$(json_quote "$(hook_command prompt gemini)") &&
 		ge_tool=$(json_quote "$(hook_command tool gemini)") &&
+		ge_tools=$(json_quote "$(if board_on_this_machine; then echo 'write_file|replace|write_todos'; else echo write_todos; fi)") &&
 		ge_stop=$(json_quote "$(hook_command stop gemini)") || {
 		row gemini yes "$ge_action" "failed: a path holds a control character"
 		return 1
@@ -1970,7 +2076,7 @@ EOF
   "hooks": {
     "SessionStart": [{ "hooks": [{ "name": "myboard-session-start", "type": "command", "command": $ge_start, "timeout": 10000 }] }],
     "BeforeAgent": [{ "hooks": [{ "name": "myboard-prompt", "type": "command", "command": $ge_prompt, "timeout": 10000 }] }],
-    "AfterTool": [{ "matcher": "write_file|replace|write_todos", "hooks": [{ "name": "myboard-tool", "type": "command", "command": $ge_tool, "timeout": 10000 }] }],
+    "AfterTool": [{ "matcher": $ge_tools, "hooks": [{ "name": "myboard-tool", "type": "command", "command": $ge_tool, "timeout": 10000 }] }],
     "AfterAgent": [{ "hooks": [{ "name": "myboard-stop", "type": "command", "command": $ge_stop, "timeout": 10000 }] }]
   }
 }
@@ -2173,6 +2279,21 @@ board_settings() {
 			esac
 			;;
 	esac
+}
+
+# board_on_this_machine: is BOARD_ORIGIN a board on this machine (127.0.0.1, localhost or [::1]):
+# the Mac app's, or one started here by hand? Only such a board can read the files an agent writes
+# here, so only it gets an app's edit hooks (Cursor's afterFileEdit, the edit tools in Gemini's
+# AfterTool and Hermes's post_tool_call). A hosted board gets the to-do hooks alone: an edit hook
+# would cost each edit a round trip that it answers {} (plans/0059 P4), as the cloud plugins of
+# Claude Code and Codex already have no edit hook.
+board_on_this_machine() {
+	case $(lower "$BOARD_ORIGIN") in
+		http://127.0.0.1 | http://127.0.0.1:* | https://127.0.0.1 | https://127.0.0.1:*) return 0 ;;
+		http://localhost | http://localhost:* | https://localhost | https://localhost:*) return 0 ;;
+		http://\[::1\] | http://\[::1\]:* | https://\[::1\] | https://\[::1\]:*) return 0 ;;
+	esac
+	return 1
 }
 
 # plugin_routes: where Claude Code and Codex get MyBoard for BOARD_ORIGIN, in CC_MARKETPLACE,
@@ -2450,7 +2571,7 @@ undo_line() { # APP KIND TARGET SAFETY DATA: take back one recorded line; 1 keep
 		codex-mcp) undo_codex_mcp "$3" "$4" "$5" ;;
 		hermes-mcp) undo_hermes_mcp "$3" "$4" "$5" ;;
 		hermes-hook) undo_hermes_hook "$3" "$4" "$5" pre_llm_call ;;
-		hermes-tool-hook) undo_hermes_hook "$3" "$4" "$5" post_tool_call ;;
+		hermes-tool-hook) undo_hermes_hook "$3" "$4" "${5%%"$US"*}" post_tool_call ;;
 		hermes-left) undo_hermes_left "$3" "$4" "$5" ;;
 		json) undo_json "$3" "$4" "$5" ;;
 		block) undo_block "$3" "$4" "$5" ;;

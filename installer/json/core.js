@@ -6,6 +6,9 @@
      merge   FILE OUT TEMPLATE   "changed RECORD" or "same RECORD"
      unmerge FILE OUT            "kept WHERE" lines, then "changed" or "same"
      same    FILE OTHER          "same" when the two hold the same JSON, else "differ"
+     drop    FILE OUT PATH       what RECORD added under the dotted PATH taken back, as unmerge
+                                 does: "kept WHERE" lines, then "changed RECORD" or "same RECORD",
+                                 RECORD less those ops
    or "error REASON". OUT ("-" for none) is written only on "changed"; install.sh renames it
    over FILE. The record so far and the NAME=VALUE pairs come from io.input(), which reads them
    from the environment (MYBOARD_JSON_RECORD, "-" for none, and MYBOARD_JSON_VAR_<NAME>), never
@@ -254,6 +257,15 @@ function engine(args, io) {
       if (!isObject(template)) throw new Refusal("the template is not an object");
       record = input.record === "-" ? { ops: [] } : JSON.parse(input.record);
       merge(root, template, [], record.ops);
+    } else if (mode === "drop") {
+      var prefix = String(args[3]).split("."), under = [], rest = [], dropped = [];
+      record = input.record === "-" ? { ops: [] } : JSON.parse(input.record);
+      record.ops.forEach(function (op) {
+        (prefix.every(function (k, i) { return op.path[i] === k; }) ? under : rest).push(op);
+      });
+      unmerge(root, under, dropped);
+      dropped.forEach(function (k) { lines.push("kept " + k); });
+      record = { ops: rest };
     } else if (mode === "unmerge") {
       record = JSON.parse(input.record);
       var kept = [];
@@ -262,9 +274,9 @@ function engine(args, io) {
     } else {
       throw new Refusal("unknown mode " + mode);
     }
-    var changed = loaded.text === null || canon(root) !== start;
+    var changed = (loaded.text === null && mode !== "drop") || canon(root) !== start;
     if (changed && out !== "-") io.write(out, JSON.stringify(root, null, 2) + "\n", file);
-    lines.push((changed ? "changed" : "same") + (mode === "merge" ? " " + JSON.stringify(record) : ""));
+    lines.push((changed ? "changed" : "same") + (mode === "merge" || mode === "drop" ? " " + JSON.stringify(record) : ""));
     return lines.join("\n");
   } catch (e) {
     var why = e instanceof Refusal ? e.message : "the JSON tool failed: " + (e && e.message ? e.message : String(e));

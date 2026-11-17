@@ -14,7 +14,7 @@ MCP, and `POST /api/agents/hook` for `hook.sh`). Every fact is marked:
 |---|---|---|---|---|
 | Claude Code | plugin `myboard` / `myboard-local` | `mcp_tool` hooks: `board_capture`, `board_tool`, `board_stop` | `cwd` in `board_capture` | none |
 | Codex ≥ 0.149.0 | plugin `myboard` / `myboard-local` (`codex/`) | `mcp_tool` hooks: `board_capture`, `board_stop`, and in `myboard-local` `board_tool` | `cwd` in `board_capture` | trust the hooks (TUI) |
-| Cursor | `~/.cursor/mcp.json`, `hooks.json`, skill, rule | `hook.sh` on `sessionStart`, `beforeSubmitPrompt`, `afterFileEdit`, `stop` | `workspace_roots` in the hook; `x-myboard-folder: ${workspaceFolder}` | turn the MCP server on |
+| Cursor | `~/.cursor/mcp.json`, `hooks.json`, skill, rule | `hook.sh` on `sessionStart`, `beforeSubmitPrompt`, `stop`, and `afterFileEdit` for a board on this machine | `workspace_roots` in the hook; `x-myboard-folder: ${workspaceFolder}` | turn the MCP server on |
 | Hermes | `hermes config set`, `.env`, skill | `hook.sh` on `pre_llm_call`, `post_tool_call` | `cwd` in the hook; `x-myboard-folder: ${workspaceFolder}` | allow each shell hook |
 | Gemini CLI | extension `~/.gemini/extensions/myboard` | `hook.sh` on `SessionStart`, `BeforeAgent`, `AfterTool`, `AfterAgent` | `cwd` in the hook; `x-myboard-folder: ${workspacePath}` | none |
 | Antigravity | plugin `~/.gemini/config/plugins/myboard` | none: the agent calls `board_log` | `board_open({folder})` by the agent | turn the plugin on |
@@ -46,16 +46,26 @@ Events per app:
 |---|---|---|---|---|
 | Claude Code | PostToolUse, `TodoWrite\|TaskCreate\|TaskUpdate`; and `Write\|Edit\|MultiEdit\|NotebookEdit` in `myboard-local` only | yes | Stop | prompt and tool |
 | Codex | PostToolUse, `apply_patch`, in `myboard-local` only | no: `update_plan` runs no PostToolUse | Stop | no: not a dispatch target |
-| Cursor | `afterFileEdit` | no: no to-do tool documented | `stop` | no |
-| Gemini CLI | `AfterTool`, `write_file\|replace\|write_todos` | yes | `AfterAgent` | no |
-| Hermes | `post_tool_call`, `write_file\|patch\|todo` | yes | none: Hermes has no stop hook | no |
+| Cursor | `afterFileEdit`, for a board on this machine only | no: no to-do tool documented | `stop` | no |
+| Gemini CLI | `AfterTool`: `write_todos`, and `write_file\|replace` too for a board on this machine | yes | `AfterAgent` | no |
+| Hermes | `post_tool_call`: `todo`, and `write_file\|patch` too for a board on this machine | yes | none: Hermes has no stop hook | no |
 | Antigravity | none: installed with no hooks | no | no | no |
 
 The cloud plugins (`myboard`, Claude Code and Codex) carry no edit hook: their board is hosted, and a
 path on the agent's disk names nothing there, so a call after every edit would be a round trip of
 up to 5 s for nothing. Codex connected without its plugin is connected to a hosted board too, and
-gets the cloud plugin's two hooks. Cursor, Gemini and Hermes post their tool hooks to whichever
-board they are connected to; a hosted one answers `{}` at once.
+gets the cloud plugin's two hooks. Cursor, Gemini and Hermes get the edit events only for a board
+on this machine (`install.sh` `board_on_this_machine`: an origin at 127.0.0.1, localhost or [::1],
+as the Mac app's is); for a hosted board, Cursor has no `afterFileEdit` and Gemini's `AfterTool` and
+Hermes's `post_tool_call` run after the to-do tool alone (`plans/0059` P4). An install for a hosted
+board over one that had the edit events (1e9ce18, or a board on this machine before) takes them
+back: Cursor's `afterFileEdit` entry by its record, the way uninstall would (`drop_json`); Gemini's
+`hooks.json`, which is MyBoard's whole, is written again; Hermes's `post_tool_call` is set again,
+whole, only when it is MyBoard's own hook alone in the list, on record, and still as MyBoard wrote
+it: the matcher on record (`write_file|patch|todo` for an install from before P4, which recorded
+none) and timeout 10. One the person widened, narrowed or gave another timeout is theirs: every
+run leaves it, with a line saying so. Cursor's take-back leaves an `afterFileEdit` entry the person
+changed, the same way. Switching back puts them in.
 
 Every tool hook answers `{}` unless a dispatch is waiting, so it costs the agent one round trip.
 Measured in-process (`scripts/tests/agent-tool-hook-test.mjs`, 200 calls each): p95 0.3 ms for a
@@ -368,7 +378,7 @@ Every hook receives:
 |---|---|---|
 | `sessionStart` (`session-start`) | `session_id`, `is_background_agent`, `composer_mode` | `{"additional_context":"…"}` (and optionally `"env"`). Fire-and-forget, and the context is often dropped: staff confirmed a race, 2026-04-09, and it still happened on 3.14.7, 2026-08-03 |
 | `beforeSubmitPrompt` (`prompt`) | `prompt`, `attachments`; a 3.16.17 sample also had `session_id` and `composer_mode` | `{"continue": true}`, which `hook.sh` also prints when the board cannot answer. It **cannot add context** (staff, 2026-04-24) |
-| `afterFileEdit` (`tool`) | `file_path`, `edits` (`[{old_string, new_string}]`) | none read. Fires for a file the agent created as for one it changed, so the board may call it a create |
+| `afterFileEdit` (`tool`), for a board on this machine only | `file_path`, `edits` (`[{old_string, new_string}]`) | none read. Fires for a file the agent created as for one it changed, so the board may call it a create |
 | `stop` (`stop`) | `status` (`completed`, `aborted` or `error`), `loop_count` | `{"followup_message":"…"}`, sent as the next user message, or `{}`. At most 5 follow-ups per script (`loop_limit`). Treat `loop_count > 0` as `stop_hook_active` |
 
 Mapping (A8):
@@ -452,7 +462,8 @@ that continues a finished turn, so there is no stop hook, and no journal entry.
 
 **`post_tool_call`** (Docs, `hooks.md`; Source, `tools/todo_tool.py`, `tools/file_tools.py`): an
 observer, its answer ignored, with `tool_name`, `tool_input` (the call's arguments) and `extra`
-(`result` among the rest). MyBoard sets it with `matcher: "write_file|patch|todo"`:
+(`result` among the rest). MyBoard sets it with `matcher: "write_file|patch|todo"` for a board on
+this machine, and `matcher: "todo"` for a hosted one, which cannot read the files:
 - `write_file` and `patch` in its replace mode name `path`; `patch` in its patch mode carries
   `patch`, a `*** Begin Patch` text whose headers the board reads;
 - `todo` holds `todos` of `{id, content, status}`; with `merge: true` only the changed steps, so
@@ -502,7 +513,7 @@ Every hook receives `session_id`, `transcript_path`, `cwd`, `hook_event_name` an
 |---|---|---|
 | `SessionStart` (`session-start`) | `source` (`startup`, `resume` or `clear`) | `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"…"}}`, the first turn of the history (interactive) or put before the prompt (non-interactive) |
 | `BeforeAgent` (`prompt`) | `prompt` | `{"hookSpecificOutput":{"hookEventName":"BeforeAgent","additionalContext":"…"}}`, added to the prompt for this turn only, inside `<hook_context>` |
-| `AfterTool` (`tool`), `matcher: "write_file\|replace\|write_todos"` | `tool_name`, `tool_input` (`file_path`; `todos` of `{description, status}`), `tool_response` | `{"hookSpecificOutput":{"hookEventName":"AfterTool","additionalContext":"…"}}`, appended to the tool's result; the board sends `{}` |
+| `AfterTool` (`tool`), `matcher: "write_file\|replace\|write_todos"` for a board on this machine, `"write_todos"` for a hosted one | `tool_name`, `tool_input` (`file_path`; `todos` of `{description, status}`), `tool_response` | `{"hookSpecificOutput":{"hookEventName":"AfterTool","additionalContext":"…"}}`, appended to the tool's result; the board sends `{}` |
 | `AfterAgent` (`stop`) | `prompt`, `prompt_response`, `stop_hook_active` (boolean) | `{"decision":"block","reason":"…"}` retries the turn with `reason` as the new prompt; `{}` ends it |
 
 Gemini reads `additionalContext` whatever the `hookEventName` (Source, `types.ts`). `{"continue":

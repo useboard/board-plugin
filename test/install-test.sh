@@ -841,8 +841,8 @@ check "hermes: mcp_servers.myboard is the board, its token by reference, the fol
   jtrue "$HS" "JSON.stringify(d.mcp_servers.myboard) === JSON.stringify({url: '$ORIGIN/api/mcp', headers: {Authorization: 'Bearer \${MCP_MYBOARD_API_KEY}', 'x-myboard-folder': '\${workspaceFolder}'}})"
 check "hermes: hooks.pre_llm_call runs hook.sh prompt hermes, through shlex" \
   jtrue "$HS" "JSON.stringify(d.hooks.pre_llm_call) === JSON.stringify([{command: process.argv[3], timeout: 10}])" "$HCMD"
-check "hermes: hooks.post_tool_call runs hook.sh tool hermes after write_file, patch and todo (plans/0059 1.8)" \
-  jtrue "$HS" "JSON.stringify(d.hooks.post_tool_call) === JSON.stringify([{matcher: 'write_file|patch|todo', command: process.argv[3], timeout: 10}])" "$HTCMD"
+check "hermes, a hosted board: hooks.post_tool_call runs hook.sh tool hermes after todo alone, no edit tool (plans/0059 P4)" \
+  jtrue "$HS" "JSON.stringify(d.hooks.post_tool_call) === JSON.stringify([{matcher: 'todo', command: process.argv[3], timeout: 10}])" "$HTCMD"
 check "hermes: the token is in .env as MCP_MYBOARD_API_KEY, between MyBoard's markers, mode 600 kept" \
   sh -c '[ "$(cat "$1")" = "$(printf "OPENROUTER_API_KEY=keep-me\n# >>> myboard >>>\nMCP_MYBOARD_API_KEY=%s\n# <<< myboard <<<" "$2")" ] && [ "$(ls -l "$1" | cut -c1-10)" = "-rw-------" ]' \
   sh "$HH2/.hermes/.env" "$TOKEN"
@@ -903,6 +903,43 @@ check "hermes without a token: refuses, saying how to give one, changing nothing
 inst hermes-local --yes --local --token "$TOKEN" --only hermes
 check "hermes local: the server is the Mac app's" \
   jtrue "$RUN/stub-hermes-local/hermes-config.json" "d.mcp_servers.myboard.url === 'http://127.0.0.1:4137/api/mcp'"
+check "hermes local: post_tool_call runs after write_file, patch and todo: the Mac app's board reads the files" \
+  jtrue "$RUN/stub-hermes-local/hermes-config.json" "d.hooks.post_tool_call.length === 1 && d.hooks.post_tool_call[0].matcher === 'write_file|patch|todo'"
+inst hermes-local --yes --origin "$ORIGIN" --only hermes
+check "... a switch to the hosted board narrows MyBoard's own hook to todo, once" \
+  sh -c '[ "$1" -eq 0 ] && node -e "const d=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")); process.exit(d.hooks.post_tool_call.length === 1 && d.hooks.post_tool_call[0].matcher === \"todo\" ? 0 : 1)" "$2" && [ "$(grep -c "config set hooks.post_tool_call" "$3")" = 2 ]' \
+  sh "$CODE" "$RUN/stub-hermes-local/hermes-config.json" "$RUN/stub-hermes-local.log"
+inst hermes-local --yes --uninstall
+check "... and uninstall still takes it all back: no config.yaml, Hermes's config empty" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -e "$2" ] && node -e "process.exit(Object.keys(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"))).length ? 1 : 0)" "$3"' \
+  sh "$CODE" "$RUN/homes/hermes-local/.hermes/config.yaml" "$RUN/stub-hermes-local/hermes-config.json"
+
+# MyBoard's post_tool_call hook as the person changed it is theirs: no install puts back the
+# matcher or the timeout MyBoard wrote (the P4 review). hset NAME VALUE: set it as the person
+# would, through Hermes; htool NAME: the hook as Hermes now holds it.
+hset() {
+  env -i PATH="$STUBS:/usr/bin:/bin" HOME="$RUN/homes/$1" STUB_LOG="$RUN/stub-$1.log" STUB_STATE="$RUN/stub-$1" \
+    "$STUBS/hermes" config set hooks.post_tool_call "$2" > /dev/null
+}
+htool() { node -e 'const h=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).hooks.post_tool_call; process.stdout.write(h.map((x) => x.matcher + "/" + x.timeout).join(","))' "$RUN/stub-$1/hermes-config.json"; }
+for hcase in widened:local narrowed:local timeout:hosted; do
+  hname=hermes-mine-${hcase%%:*}
+  mkdir -p "$RUN/homes/$hname/.hermes"
+  if [ "${hcase#*:}" = local ]; then hfirst=--local hthen=--origin; else hfirst=--origin hthen=--local; fi
+  if [ "$hfirst" = --local ]; then inst "$hname" --yes --local --token "$TOKEN" --only hermes; else inst "$hname" --yes --origin "$ORIGIN" --token "$TOKEN" --only hermes; fi
+  hcmd="'$RUN/homes/$hname/.myboard/hook.sh' tool hermes"
+  case ${hcase%%:*} in
+    widened) hmine="write_file|patch|todo|terminal/30" hjson="[{\"matcher\": \"write_file|patch|todo|terminal\", \"command\": $(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$hcmd"), \"timeout\": 30}]" ;;
+    narrowed) hmine="todo/10" hjson="[{\"matcher\": \"todo\", \"command\": $(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$hcmd"), \"timeout\": 10}]" ;;
+    timeout) hmine="todo/30" hjson="[{\"matcher\": \"todo\", \"command\": $(node -e 'process.stdout.write(JSON.stringify(process.argv[1]))' "$hcmd"), \"timeout\": 30}]" ;;
+  esac
+  hset "$hname" "$hjson"
+  inst "$hname" --yes --only hermes
+  check "hermes, MyBoard's tool hook ${hcase%%:*} by the person (${hcase#*:} board): a re-install leaves it as they made it, and says so" \
+    sh -c '[ "$1" -eq 0 ] && [ "$2" = "$3" ] && printf "%s" "$4" | grep -q "post_tool_call.*as you changed it"' sh "$CODE" "$(htool "$hname")" "$hmine" "$OUT"
+  if [ "$hthen" = --local ]; then inst "$hname" --yes --local --only hermes; else inst "$hname" --yes --origin "$ORIGIN" --only hermes; fi
+  check "... and so does a switch to the other board" sh -c '[ "$1" -eq 0 ] && [ "$2" = "$3" ]' sh "$CODE" "$(htool "$hname")" "$hmine"
+done
 
 inst hermes-dry --dry-run --token "$TOKEN" --only hermes
 check "hermes dry run: never runs hermes (a first run would make its home), writes nothing, says what it would set" \
@@ -949,8 +986,8 @@ if git -C "$REPO" show c9a1758:install.sh > "$RUN/install-c9a1758.sh" 2> /dev/nu
     sh "$CODE" "$UH" "$RUN/stub-upgrade/hermes-config.json"
   IINSTALL=
   inst upgrade --yes --only cursor,gemini,hermes
-  check "this installer over it adds afterFileEdit, AfterTool and post_tool_call, once each" \
-    sh -c '[ "$1" -eq 0 ] && node -e "const fs=require(\"fs\"), c=JSON.parse(fs.readFileSync(process.argv[1],\"utf8\")), g=JSON.parse(fs.readFileSync(process.argv[2],\"utf8\")), h=JSON.parse(fs.readFileSync(process.argv[3],\"utf8\")); process.exit(c.hooks.afterFileEdit.length === 1 && c.hooks.stop.length === 2 && g.hooks.AfterTool.length === 1 && h.hooks.post_tool_call.length === 1 && h.hooks.pre_llm_call.length === 1 ? 0 : 1)" "$2/.cursor/hooks.json" "$2/.gemini/extensions/myboard/hooks/hooks.json" "$3"' \
+  check "this installer over it adds the to-do hooks, AfterTool and post_tool_call, once each, and no edit hook: the board is hosted" \
+    sh -c '[ "$1" -eq 0 ] && node -e "const fs=require(\"fs\"), c=JSON.parse(fs.readFileSync(process.argv[1],\"utf8\")), g=JSON.parse(fs.readFileSync(process.argv[2],\"utf8\")), h=JSON.parse(fs.readFileSync(process.argv[3],\"utf8\")); process.exit(!c.hooks.afterFileEdit && c.hooks.stop.length === 2 && g.hooks.AfterTool.length === 1 && g.hooks.AfterTool[0].matcher === \"write_todos\" && h.hooks.post_tool_call.length === 1 && h.hooks.post_tool_call[0].matcher === \"todo\" && h.hooks.pre_llm_call.length === 1 ? 0 : 1)" "$2/.cursor/hooks.json" "$2/.gemini/extensions/myboard/hooks/hooks.json" "$3"' \
     sh "$CODE" "$UH" "$RUN/stub-upgrade/hermes-config.json"
   inst upgrade --yes --uninstall
   check "... and uninstall takes all of it back: Cursor's hooks.json as it was, no extension, Hermes's config empty" \
@@ -982,6 +1019,57 @@ else
   printf 'SKIP  no git history with c9a1758 here, so the upgrade from it is not tested\n'
 fi
 
+# ---------------------------------------------------------- upgrade from 1e9ce18, the edit hooks hosted
+section "install.sh: over 1e9ce18, which gave a hosted board the edit hooks (run with $ISH)"
+if git -C "$REPO" show 1e9ce18:install.sh > "$RUN/install-1e9ce18.sh" 2> /dev/null; then
+  EH=$RUN/homes/up-1e9
+  mkdir -p "$EH/.cursor" "$EH/.gemini" "$EH/.hermes"
+  printf '{"mcpServers": {"theirs": {"url": "https://t.example/mcp"}}}\n' > "$EH/.cursor/mcp.json"
+  printf '{\n    "version": 1,\n    "hooks": {\n        "stop": [{"command": "./their-stop.sh"}]\n    }\n}\n' > "$EH/.cursor/hooks.json"
+  printf '{}\n' > "$EH/.gemini/settings.json"
+  printf '# mine\nmodel:\n  default: x\n' > "$EH/.hermes/config.yaml"
+  for f in .cursor/mcp.json .cursor/hooks.json .hermes/config.yaml; do cp -p "$EH/$f" "$RUN/up-1e9.$(basename "$f").before"; done
+  IINSTALL=$RUN/install-1e9ce18.sh
+  inst up-1e9 --yes --token "$TOKEN" --only cursor,gemini,hermes
+  check "before: 1e9ce18 gives a hosted board afterFileEdit, AfterTool on the edit tools and post_tool_call on them" \
+    sh -c '[ "$1" -eq 0 ] && node -e "const fs=require(\"fs\"), c=JSON.parse(fs.readFileSync(process.argv[1],\"utf8\")), g=JSON.parse(fs.readFileSync(process.argv[2],\"utf8\")), h=JSON.parse(fs.readFileSync(process.argv[3],\"utf8\")); process.exit(c.hooks.afterFileEdit.length === 1 && g.hooks.AfterTool[0].matcher === \"write_file|replace|write_todos\" && h.hooks.post_tool_call[0].matcher === \"write_file|patch|todo\" ? 0 : 1)" "$2/.cursor/hooks.json" "$2/.gemini/extensions/myboard/hooks/hooks.json" "$3"' \
+    sh "$CODE" "$EH" "$RUN/stub-up-1e9/hermes-config.json"
+  IINSTALL=
+  inst up-1e9 --yes --only cursor,gemini,hermes
+  check "this installer over it takes the edit hooks back: no afterFileEdit, AfterTool on write_todos, post_tool_call on todo" \
+    sh -c '[ "$1" -eq 0 ] && node -e "const fs=require(\"fs\"), c=JSON.parse(fs.readFileSync(process.argv[1],\"utf8\")), g=JSON.parse(fs.readFileSync(process.argv[2],\"utf8\")), h=JSON.parse(fs.readFileSync(process.argv[3],\"utf8\")); process.exit(!(\"afterFileEdit\" in c.hooks) && c.hooks.stop.length === 2 && c.hooks.sessionStart.length === 1 && g.hooks.AfterTool[0].matcher === \"write_todos\" && h.hooks.post_tool_call.length === 1 && h.hooks.post_tool_call[0].matcher === \"todo\" ? 0 : 1)" "$2/.cursor/hooks.json" "$2/.gemini/extensions/myboard/hooks/hooks.json" "$3"' \
+    sh "$CODE" "$EH" "$RUN/stub-up-1e9/hermes-config.json"
+  inst up-1e9 --yes --only cursor,gemini,hermes
+  check "... a second run changes nothing" sh -c '[ "$1" -eq 0 ] && [ "$(grep -c "config set hooks.post_tool_call" "$2")" = 2 ]' sh "$CODE" "$RUN/stub-up-1e9.log"
+  inst up-1e9 --yes --uninstall
+  check "... and uninstall leaves Cursor's mcp.json and hooks.json and Hermes's config.yaml byte for byte as before 1e9ce18, and no extension" \
+    sh -c '[ "$1" -eq 0 ] && cmp -s "$2/.cursor/mcp.json" "$3/up-1e9.mcp.json.before" && cmp -s "$2/.cursor/hooks.json" "$3/up-1e9.hooks.json.before" && cmp -s "$2/.hermes/config.yaml" "$3/up-1e9.config.yaml.before" && [ ! -e "$2/.gemini/extensions/myboard" ]' \
+    sh "$CODE" "$EH" "$RUN"
+
+  # TERM between the edit that takes afterFileEdit out of hooks.json and its record.
+  TH=$RUN/homes/up-1e9-term
+  mkdir -p "$TH/.cursor"
+  printf '{\n    "version": 1,\n    "hooks": {}\n}\n' > "$TH/.cursor/hooks.json"
+  cp -p "$TH/.cursor/hooks.json" "$RUN/up-1e9-term.before"
+  IINSTALL=$RUN/install-1e9ce18.sh
+  inst up-1e9-term --yes --token "$TOKEN" --only cursor
+  IINSTALL=
+  cp -p "$TH/.cursor/hooks.json" "$RUN/up-1e9-term.mid"
+  grep -F "/.cursor/hooks.json" "$TH/.myboard/installed" > "$RUN/up-1e9-term.record"
+  SLOWFILE=slow-mv
+  inst_term up-1e9-term "/.cursor/hooks.json" --yes --only cursor
+  SLOWFILE=
+  check "TERM between taking afterFileEdit out of Cursor's hooks.json and its record: the file and its record line are as they were" \
+    sh -c '[ "$1" = 130 ] && cmp -s "$2" "$3" && grep -F "/.cursor/hooks.json" "$4" | cmp -s - "$5"' \
+    sh "$CODE" "$TH/.cursor/hooks.json" "$RUN/up-1e9-term.mid" "$TH/.myboard/installed" "$RUN/up-1e9-term.record"
+  inst up-1e9-term --yes --only cursor
+  check "... the next run takes it out" jtrue "$TH/.cursor/hooks.json" "!('afterFileEdit' in d.hooks) && d.hooks.stop.length === 1"
+  inst up-1e9-term --yes --uninstall
+  check "... and uninstall leaves the file as it was before 1e9ce18" cmp -s "$TH/.cursor/hooks.json" "$RUN/up-1e9-term.before"
+else
+  printf 'SKIP  no git history with 1e9ce18 here, so the upgrade from it is not tested\n'
+fi
+
 # ----------------------------------------------------------------------------------- Cursor
 section "install.sh: Cursor (run with $ISH)"
 CH2=$RUN/homes/cursor
@@ -998,8 +1086,8 @@ check "cursor: mcp.json gets myboard with the bearer and \${workspaceFolder}, be
   jtrue "$CH2/.cursor/mcp.json" "d.mcpServers.theirs.url === 'https://t.example/mcp' && JSON.stringify(d.mcpServers.myboard) === JSON.stringify({url: '$ORIGIN/api/mcp', headers: {Authorization: 'Bearer $TOKEN', 'x-myboard-folder': '\${workspaceFolder}'}})"
 check "cursor: hooks.json runs hook.sh on sessionStart, beforeSubmitPrompt and stop, after their hook" \
   jtrue "$CH2/.cursor/hooks.json" "d.version === 1 && d.hooks.sessionStart[0].command === process.argv[3] + ' session-start cursor' && d.hooks.beforeSubmitPrompt[0].command === process.argv[3] + ' prompt cursor' && d.hooks.stop.length === 2 && d.hooks.stop[0].command === './their-stop.sh' && d.hooks.stop[1].command === process.argv[3] + ' stop cursor'" "$CQ"
-check "cursor: afterFileEdit runs hook.sh tool cursor, so an edit inside a board reaches it (plans/0059 1.8)" \
-  jtrue "$CH2/.cursor/hooks.json" "d.hooks.afterFileEdit.length === 1 && d.hooks.afterFileEdit[0].command === process.argv[3] + ' tool cursor'" "$CQ"
+check "cursor, a hosted board: no afterFileEdit, which it could do nothing with (plans/0059 P4)" \
+  jtrue "$CH2/.cursor/hooks.json" "!('afterFileEdit' in d.hooks)"
 check "cursor: the skill and an always-applied rule" \
   sh -c 'cmp -s "$1/skills/myboard/SKILL.md" "$2" && grep -q "alwaysApply: true" "$1/rules/myboard.mdc"' sh "$CH2/.cursor" "$REPO/shared/skills/myboard/SKILL.md"
 check "cursor: notes that Cursor can also load the Claude Code plugin" has "$OUT" "Third-Party"
@@ -1011,6 +1099,31 @@ jsame() { node -e 'const r = (f) => JSON.stringify(JSON.parse(require("fs").read
 cursor_back() { cmp -s "$CH2/.cursor/mcp.json" "$RUN/cursor-mcp.before" && cmp -s "$CH2/.cursor/hooks.json" "$RUN/cursor-hooks.before" && [ "$(mode "$CH2/.cursor/mcp.json")" = "-rw-r--r--" ]; }
 check "cursor uninstall: mcp.json and hooks.json are back byte for byte, in their own formatting, and mcp.json's mode too" cursor_back
 check "cursor uninstall: the skill and rule are gone" sh -c '[ ! -e "$1/skills/myboard" ] && [ ! -e "$1/rules/myboard.mdc" ]' sh "$CH2/.cursor"
+
+CL=$RUN/homes/cursor-local
+mkdir -p "$CL/.cursor"
+printf '{\n    "version": 1,\n    "hooks": {\n        "stop": [{"command": "./their-stop.sh"}]\n    }\n}\n' > "$CL/.cursor/hooks.json"
+cp "$CL/.cursor/hooks.json" "$RUN/cursor-local.before"
+inst cursor-local --yes --local --token "$TOKEN" --only cursor
+check "cursor, the Mac app's board: afterFileEdit runs hook.sh tool cursor, so an edit inside a board reaches it" \
+  jtrue "$CL/.cursor/hooks.json" "d.hooks.afterFileEdit.length === 1 && d.hooks.afterFileEdit[0].command === process.argv[3] + ' tool cursor'" "'$CL/.myboard/hook.sh'"
+inst cursor-local --yes --origin "$ORIGIN" --only cursor
+check "... a switch to the hosted board takes MyBoard's afterFileEdit back out, the rest kept" \
+  jtrue "$CL/.cursor/hooks.json" "!('afterFileEdit' in d.hooks) && d.hooks.sessionStart.length === 1 && d.hooks.stop.length === 2"
+check "... and that is on record: nothing of afterFileEdit left in it" sh -c '! grep -q afterFileEdit "$1"' sh "$CL/.myboard/installed"
+inst cursor-local --yes --local --only cursor
+check "... and back to the Mac app's board puts it in again, once" jtrue "$CL/.cursor/hooks.json" "d.hooks.afterFileEdit.length === 1"
+inst cursor-local --yes --uninstall
+check "... and uninstall leaves hooks.json byte for byte as it was" cmp -s "$CL/.cursor/hooks.json" "$RUN/cursor-local.before"
+
+CM=$RUN/homes/cursor-mine
+mkdir -p "$CM/.cursor"
+inst cursor-mine --yes --local --token "$TOKEN" --only cursor
+node -e 'const fs=require("fs"),f=process.argv[1],d=JSON.parse(fs.readFileSync(f,"utf8")); d.hooks.afterFileEdit[0].timeout=30; fs.writeFileSync(f, JSON.stringify(d,null,2)+"\n")' "$CM/.cursor/hooks.json"
+inst cursor-mine --yes --origin "$ORIGIN" --only cursor
+check "cursor: an afterFileEdit entry the person changed is theirs: a switch to the hosted board keeps it, and says so" \
+  sh -c '[ "$1" -eq 0 ] && node -e "const d=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")); process.exit(d.hooks.afterFileEdit.length === 1 && d.hooks.afterFileEdit[0].timeout === 30 ? 0 : 1)" "$2" && printf "%s" "$3" | grep -q "kept hooks.afterFileEdit"' \
+  sh "$CODE" "$CM/.cursor/hooks.json" "$OUT"
 
 mkdir -p "$RUN/homes/cursor-new/.cursor"
 inst cursor-new --yes --local --token "$TOKEN" --only cursor
@@ -1081,10 +1194,21 @@ check "gemini: the extension declares myboard over streamable HTTP, with the bea
 check "gemini: the manifest is mode 600 (it holds the token)" test "$(mode "$GE/gemini-extension.json")" = "-rw-------"
 check "gemini: hooks: SessionStart, BeforeAgent and AfterAgent run hook.sh for gemini" \
   jtrue "$GE/hooks/hooks.json" "const c = (e) => d.hooks[e][0].hooks[0]; c('SessionStart').command === process.argv[3] + ' session-start gemini' && c('BeforeAgent').command === process.argv[3] + ' prompt gemini' && c('AfterAgent').command === process.argv[3] + ' stop gemini' && c('BeforeAgent').type === 'command' && c('BeforeAgent').timeout === 10000" "'$GH/.myboard/hook.sh'"
-check "gemini: AfterTool runs hook.sh tool gemini after write_file, replace and write_todos only" \
-  jtrue "$GE/hooks/hooks.json" "const g = d.hooks.AfterTool[0]; d.hooks.AfterTool.length === 1 && g.matcher === 'write_file|replace|write_todos' && g.hooks[0].command === process.argv[3] + ' tool gemini' && g.hooks[0].type === 'command' && g.hooks[0].timeout === 10000" "'$GH/.myboard/hook.sh'"
+check "gemini, a hosted board: AfterTool runs hook.sh tool gemini after write_todos alone (plans/0059 P4)" \
+  jtrue "$GE/hooks/hooks.json" "const g = d.hooks.AfterTool[0]; d.hooks.AfterTool.length === 1 && g.matcher === 'write_todos' && g.hooks[0].command === process.argv[3] + ' tool gemini' && g.hooks[0].type === 'command' && g.hooks[0].timeout === 10000" "'$GH/.myboard/hook.sh'"
 check "gemini: GEMINI.md and the skill" sh -c 'cmp -s "$1/GEMINI.md" "$2/gemini/GEMINI.md" && cmp -s "$1/skills/myboard/SKILL.md" "$2/shared/skills/myboard/SKILL.md"' sh "$GE" "$REPO"
 check "antigravity: not detected without its folders" sh -c 'printf "%s\n" "$1" | grep -E -q "^antigravity +no "' sh "$OUT"
+GL=$RUN/homes/gemini-local
+mkdir -p "$GL/.gemini"
+printf '{}\n' > "$GL/.gemini/settings.json"
+inst gemini-local --yes --local --token "$TOKEN" --only gemini
+check "gemini, the Mac app's board: AfterTool after write_file, replace and write_todos" \
+  jtrue "$GL/.gemini/extensions/myboard/hooks/hooks.json" "d.hooks.AfterTool.length === 1 && d.hooks.AfterTool[0].matcher === 'write_file|replace|write_todos'"
+inst gemini-local --yes --origin "$ORIGIN" --only gemini
+check "... and a switch to the hosted board narrows it to write_todos" \
+  jtrue "$GL/.gemini/extensions/myboard/hooks/hooks.json" "d.hooks.AfterTool[0].matcher === 'write_todos'"
+inst gemini-local --yes --uninstall
+check "... and uninstall removes the extension" test ! -e "$GL/.gemini/extensions/myboard"
 
 GA=$RUN/homes/agy
 mkdir -p "$GA/.gemini/config"
@@ -1131,7 +1255,7 @@ weird_hooks() {
       ...JSON.parse(fs.readFileSync(process.argv[2], "utf8")).hooks.post_tool_call.map((x) => x.command),
     ]
     process.stdout.write(cmds.join("\n") + "\n")' "$IHOME" "$RUN/stub-weird2/hermes-config.json" > "$RUN/weird-cmds" || return 1
-  [ "$(wc -l < "$RUN/weird-cmds" | tr -d ' ')" = 10 ] || return 1
+  [ "$(wc -l < "$RUN/weird-cmds" | tr -d ' ')" = 9 ] || return 1
   while IFS= read -r c; do
     # The first word, as a shell reads it, is the hook path; nothing else may run.
     first=$(sh -c "set -- $c; printf '%s' \"\$1\"") || return 1
@@ -1143,7 +1267,7 @@ check "a HOME with spaces, quotes, a backslash and \$(...): Cursor, Gemini, Anti
 check "... and every hook command written names the hook path exactly" weird_hooks
 inst weird2 --yes --only cursor
 check "... and a second run finds its Cursor hooks again instead of adding them twice" \
-  jtrue "$IHOME/.cursor/hooks.json" "d.hooks.sessionStart.length === 1 && d.hooks.beforeSubmitPrompt.length === 1 && d.hooks.afterFileEdit.length === 1 && d.hooks.stop.length === 1"
+  jtrue "$IHOME/.cursor/hooks.json" "d.hooks.sessionStart.length === 1 && d.hooks.beforeSubmitPrompt.length === 1 && !d.hooks.afterFileEdit && d.hooks.stop.length === 1"
 inst weird2 --yes --uninstall
 check "... and uninstalls, leaving their folders as they were" \
   sh -c '[ "$1" -eq 0 ] && [ ! -e "$2/.myboard" ] && [ -z "$(find "$2/.cursor" "$2/.gemini" -type f ! -name settings.json -print)" ]' sh "$CODE" "$IHOME"

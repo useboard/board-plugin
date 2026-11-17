@@ -218,6 +218,15 @@ def engine(args):
             raise Refusal("the template is not an object")
         record = {"ops": []} if record_text == "-" else json.loads(record_text)
         merge(root, template, [], record["ops"])
+    elif mode == "drop":
+        prefix = args[3].split(".")
+        record = {"ops": []} if record_text == "-" else json.loads(record_text)
+        under = [op for op in record["ops"] if op["path"][:len(prefix)] == prefix]
+        rest = [op for op in record["ops"] if op["path"][:len(prefix)] != prefix]
+        kept = []
+        unmerge(root, under, kept)
+        lines += ["kept " + k for k in kept]
+        record = {"ops": rest}
     elif mode == "unmerge":
         record = json.loads(record_text)
         kept = []
@@ -225,11 +234,11 @@ def engine(args):
         lines += ["kept " + k for k in kept]
     else:
         raise Refusal("unknown mode %s" % mode)
-    changed = text is None or canon(root) != start
+    changed = (text is None and mode != "drop") or canon(root) != start
     if changed and out != "-":
         write(out, json.dumps(root, indent=2, ensure_ascii=False) + "\n", path)
     status = "changed" if changed else "same"
-    if mode == "merge":
+    if mode in ("merge", "drop"):
         status += " " + json.dumps(record, separators=(",", ":"), ensure_ascii=False)
     lines.append(status)
     return "\n".join(lines)
