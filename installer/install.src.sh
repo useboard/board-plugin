@@ -28,7 +28,9 @@
 # its marker lines, the lines of the myboard server it added to Codex's config.toml (your other
 # lines and comments stay), the Hermes settings it set, and the files it wrote (deleted if
 # unchanged, else kept aside as <file>.<time>.yours). Before its first edit of a file it keeps a
-# safety copy, <file>.<time>.bak, which it never restores by itself.
+# safety copy, <file>.<time>.bak. Uninstall puts a JSON file's own bytes back from that copy when
+# MyBoard's settings were all that changed (and takes out only MyBoard's keys otherwise), and does
+# the same for Hermes's config.yaml, which it removes when Hermes made it for MyBoard; the copy stays.
 # With MYBOARD_INSTALL_LIB=1 it only defines its functions (for tests).
 set -uf
 
@@ -229,7 +231,8 @@ act_landed() {
 		codex-plugin) app_has codex plugin "$ACT_TARGET" ;;
 		codex-marketplace) app_has codex marketplace "$ACT_TARGET" ;;
 		hermes-mcp) [ "$(hermes_get mcp_servers.myboard.url)" = "$(json_quote "$ACT_DATA")" ] ;;
-		hermes-hook) hermes_hook_rows | grep -q -x -F -- "$ACT_DATA" ;;
+		hermes-hook) hermes_hook_rows pre_llm_call | grep -q -x -F -- "$ACT_DATA" ;;
+		hermes-tool-hook) hermes_hook_rows post_tool_call | grep -q -x -F -- "$ACT_DATA" ;;
 		*) return 1 ;;
 	esac
 }
@@ -356,8 +359,11 @@ checksum() { cksum < "$1" | awk '{ print $1 ":" $2 }'; }
 #                                    what it put before it (codex_put_server); a line from before
 #                                    GAP was recorded holds the URL alone, and only such a line
 #                                    stands for a table of the URL alone
-#   hermes-mcp CONFIG SAFETY URL, hermes-hook CONFIG SAFETY COMMAND  what it set in Hermes's
+#   hermes-mcp CONFIG SAFETY URL, hermes-hook CONFIG SAFETY COMMAND (hooks.pre_llm_call),
+#   hermes-tool-hook CONFIG SAFETY COMMAND (hooks.post_tool_call)  what it set in Hermes's
 #                                    config.yaml with `hermes config set`
+#   hermes-left CONFIG SAFETY CKSUM<US>EXISTED  the bytes MyBoard last left config.yaml as (- before
+#                                    its first set lands), and whether the file was there before
 
 record_get() { # KIND TARGET FIELD: that field of the line for KIND and TARGET
 	[ -f "$MANIFEST" ] || return 0
@@ -1559,11 +1565,14 @@ need_codex() { have codex || warn "codex is not on PATH, so $1 stays"; }
 # whenever it saves one (yaml.dump: comments go, so marker lines would too). MyBoard therefore
 # edits it only through Hermes's own `hermes config set/unset`, one key at a time, and finds its
 # entries again by what they hold. `hermes config get` expands ${VAR} references, so nothing read
-# back is ever written back: a hooks.pre_llm_call list that already exists is left to the person.
+# back is ever written back: a hooks.pre_llm_call or hooks.post_tool_call list that already exists
+# is left to the person. The second hook runs after Hermes's write_file, patch and todo tools
+# (HERMES_TOOLS), so the board sees what the agent wrote and its to-do list.
 # The token goes in Hermes's .env as MCP_MYBOARD_API_KEY, the name `hermes mcp add --auth header`
 # gives it, between marker lines (Hermes keeps comment lines in .env). Hermes asks the person once
 # before it runs a new shell hook; MyBoard leaves that question to them.
 HERMES_KEY=MCP_MYBOARD_API_KEY
+HERMES_TOOLS='write_file|patch|todo'
 
 detect_hermes() { have hermes; }
 need_hermes() { have hermes || warn "hermes is not on PATH, so $1 stays"; }
@@ -1579,6 +1588,9 @@ hermes_quiet() { hermes_cli "$@" > /dev/null; }
 # is then the copy kept for CONFIG
 hermes_safety() {
 	SAFETY=$(safety_of "$1")
+	# A config.yaml Hermes made for MyBoard holds only MyBoard's settings: nothing of the person's to keep.
+	hs_left=$(record_get hermes-left "$1" 5)
+	[ "${hs_left#*"$US"}" != no ] || return 0
 	[ "$SAFETY" = - ] && [ -f "$1" ] && [ "$DRY_RUN" = 0 ] || return 0
 	SAFETY=$1.$RUN_ID.bak
 	pending_add "$SAFETY"
@@ -1594,8 +1606,8 @@ hermes_safety() {
 	return 1
 }
 
-# hermes_hook_rows: the commands in hooks.pre_llm_call, one per line
-hermes_hook_rows() { hermes_get hooks.pre_llm_call | json_rows '' command; }
+# hermes_hook_rows EVENT: the commands in hooks.EVENT, one per line
+hermes_hook_rows() { hermes_get "hooks.$1" | json_rows '' command; }
 
 # hermes_dry_run: what install_hermes would do, without running hermes, whose first run would
 # set up its home: the paths are where HERMES_HOME (or ~/.hermes) puts them
@@ -1604,6 +1616,7 @@ hermes_dry_run() {
 	marker_block "$hd_home/.env" '# >>> myboard >>>' '# <<< myboard <<<' "$HERMES_KEY=$BOARD_TOKEN" hermes || return 1
 	say "  would: hermes config set mcp_servers.myboard (url $BOARD_ORIGIN/api/mcp), unless Hermes has one"
 	say "  would: hermes config set hooks.pre_llm_call ($(hook_command prompt hermes)), unless Hermes has some"
+	say "  would: hermes config set hooks.post_tool_call ($(hook_command tool hermes), after $HERMES_TOOLS), unless Hermes has some"
 	install_skill "$hd_home/skills/myboard" hermes || return 1
 	row hermes yes "mcp myboard + hook" "would connect"
 }
@@ -1628,8 +1641,9 @@ install_hermes() {
 		return 1
 	fi
 	hm_cmd=$(hook_command prompt hermes)
+	hm_tcmd=$(hook_command tool hermes)
 	hm_url=$BOARD_ORIGIN/api/mcp
-	hm_qurl=$(json_quote "$hm_url") && hm_qcmd=$(json_quote "$hm_cmd") || {
+	hm_qurl=$(json_quote "$hm_url") && hm_qcmd=$(json_quote "$hm_cmd") && hm_qtcmd=$(json_quote "$hm_tcmd") || {
 		row hermes yes "$hm_action" "failed: a path holds a control character"
 		return 1
 	}
@@ -1645,6 +1659,23 @@ install_hermes() {
 	fi
 	hm_status=0
 	hm_result=connected
+	# Whether config.yaml was there before MyBoard's first set, on record before that set can run,
+	# so an interrupted install is taken back too: Hermes makes the file for a set, and leaves {}
+	# behind when the last key goes (hermes_left, undo_hermes_left).
+	if [ -z "$(record_get hermes-left "$hm_config" 2)" ]; then
+		hm_existed=no
+		if [ -n "$(record_get hermes-mcp "$hm_config" 2)$(record_get hermes-hook "$hm_config" 2)" ]; then
+			# Set by an installer from before this record. It kept a safety copy before each set
+			# when the file was there, so its FIRST set's line says whether it was: the server's,
+			# set first, else the hook's (a later copy is of a file it had made itself).
+			hm_first=$(record_get hermes-mcp "$hm_config" 4)
+			[ -n "$hm_first" ] || hm_first=$(record_get hermes-hook "$hm_config" 4)
+			[ "${hm_first:--}" = - ] || hm_existed=yes
+		elif [ -f "$hm_config" ]; then
+			hm_existed=yes
+		fi
+		record hermes hermes-left "$hm_config" - "-$US$hm_existed" || return 1
+	fi
 	marker_block "$hm_env" '# >>> myboard >>>' '# <<< myboard <<<' "$HERMES_KEY=$BOARD_TOKEN" hermes || return 1
 	make_private "$hm_env"
 	if [ "$hm_has" = "$hm_qurl" ]; then
@@ -1657,6 +1688,7 @@ install_hermes() {
 			row hermes yes "$hm_action" "failed to add the MCP server"
 			return 1
 		}
+		hermes_left "$hm_config" || return 1
 	fi
 	hm_list=$(hermes_get hooks.pre_llm_call)
 	hm_rows=$(printf '%s' "$hm_list" | json_rows '' command)
@@ -1669,6 +1701,7 @@ install_hermes() {
 			row hermes yes "$hm_action" "failed to add the hook"
 			return 1
 		}
+		hermes_left "$hm_config" || return 1
 	else
 		hm_status=1
 		hm_result="connected; add the hook by hand"
@@ -1676,11 +1709,90 @@ install_hermes() {
 		next_step "  - command: $hm_qcmd"
 		next_step "    timeout: 10"
 	fi
+	hm_tlist=$(hermes_get hooks.post_tool_call)
+	hm_trows=$(printf '%s' "$hm_tlist" | json_rows '' command)
+	if printf '%s\n' "$hm_trows" | grep -q -x -F -- "$hm_tcmd"; then
+		say "  Hermes already runs MyBoard's tool hook"
+	elif case $hm_tlist in '' | '[]' | null) true ;; *) false ;; esac; then
+		hermes_safety "$hm_config" || return 1
+		act_recorded hermes hermes-tool-hook "$hm_config" "$SAFETY" "$hm_tcmd" -- \
+			"hermes config set hooks.post_tool_call ($hm_tcmd)" hermes_quiet config set hooks.post_tool_call "[{\"matcher\": \"$HERMES_TOOLS\", \"command\": $hm_qtcmd, \"timeout\": 10}]" || {
+			row hermes yes "$hm_action" "failed to add the tool hook"
+			return 1
+		}
+		hermes_left "$hm_config" || return 1
+	else
+		hm_status=1
+		hm_result="connected; add the hook by hand"
+		next_step "Hermes already has post_tool_call hooks, and MyBoard never rewrites them. Add this under hooks.post_tool_call in $hm_config by hand:"
+		next_step "  - matcher: \"$HERMES_TOOLS\""
+		next_step "    command: $hm_qtcmd"
+		next_step "    timeout: 10"
+	fi
 	install_skill "$(dirname "$hm_config")/skills/myboard" hermes || return 1
 	[ "$DRY_RUN" = 0 ] || hm_result="would connect"
-	next_step "Approve MyBoard's hook once in Hermes: start hermes in a terminal and answer y when it asks \"Allow this hook to run?\". Hermes runs no new hook until you do, hermes -z, cron and the gateway never ask, and MyBoard does not approve it for you."
+	next_step "Approve MyBoard's hooks once in Hermes: start hermes in a terminal and answer y when it asks \"Allow this hook to run?\", once for each. Hermes runs no new hook until you do, hermes -z, cron and the gateway never ask, and MyBoard does not approve them for you."
 	row hermes yes "$hm_action" "$hm_result"
 	return "$hm_status"
+}
+
+# hermes_left CONFIG: put on record the bytes MyBoard has just left CONFIG as, with its safety copy
+hermes_left() {
+	hl_data=$(record_get hermes-left "$1" 5)
+	record hermes hermes-left "$1" "$SAFETY" "$(checksum "$1")$US${hl_data#*"$US"}"
+}
+
+# hermes_drop_empty CONFIG: remove CONFIG when Hermes made it for MyBoard's settings and nothing is
+# left in it: `hermes config unset` of the last key writes {}, a file the person never had
+hermes_drop_empty() {
+	hd_data=$(record_get hermes-left "$1" 5)
+	[ "${hd_data#*"$US"}" = no ] && [ -f "$1" ] || return 0
+	case $(tr -d ' \t\r\n' < "$1") in
+		'' | '{}') act "remove $1: Hermes made it for MyBoard's settings, and it is empty now" rm -f "$1" ;;
+	esac
+}
+
+# undo_hermes_left CONFIG SAFETY CKSUM<US>EXISTED: newest on record, so taken back before the
+# settings it covers. When CONFIG is still the bytes MyBoard left it as, MyBoard's settings are all
+# that changed: the file Hermes made for them goes, or the person's own bytes come back from the
+# safety copy, comments and all, which `hermes config unset` would not give back (Hermes rewrites
+# the file whole). The settings' own lines then find nothing to take out. Otherwise those lines take
+# out MyBoard's settings one by one, and a file left empty goes (hermes_drop_empty).
+undo_hermes_left() {
+	ul_sum=${3%%"$US"*}
+	# A file Hermes made for MyBoard was copied, if at all, only once it held MyBoard's settings (an
+	# installer from before this record copied it before each set): such a copy is MyBoard's own.
+	if [ "${3#*"$US"}" = no ]; then
+		for ul_kind in hermes-mcp hermes-hook hermes-tool-hook hermes-left; do
+			ul_copy=$(record_get "$ul_kind" "$1" 4)
+			[ -z "$ul_copy" ] || [ "$ul_copy" = - ] || [ ! -f "$ul_copy" ] ||
+				act "remove $ul_copy: a copy of MyBoard's own settings, made by an installer from before" rm -f "$ul_copy" || return 1
+		done
+	fi
+	[ -f "$1" ] || return 0
+	if [ "$ul_sum" != - ] && [ "$(checksum "$1")" = "$ul_sum" ]; then
+		if [ "${3#*"$US"}" = no ]; then
+			act "remove $1: Hermes made it for MyBoard's settings alone" rm -f "$1" || return 1
+		elif [ "$2" != - ] && [ -f "$2" ]; then
+			act "put $1 back as it was before MyBoard, from $2" restore_copy "$2" "$1" || return 1
+			report_safety "$2"
+		fi
+		return 0
+	fi
+	hermes_drop_empty "$1"
+}
+
+# restore_copy COPY TARGET: TARGET becomes COPY's bytes and mode, by a rename beside it
+restore_copy() {
+	rc_tmp=$2.myboard-tmp.$$
+	pending_add "$rc_tmp"
+	if cp -p "$1" "$rc_tmp" && mv -f "$rc_tmp" "$2"; then
+		pending_done "$rc_tmp"
+		return 0
+	fi
+	rm -f "$rc_tmp"
+	pending_done "$rc_tmp"
+	return 1
 }
 
 # hermes_same_config CONFIG: is CONFIG still the config Hermes reads?
@@ -1698,21 +1810,23 @@ undo_hermes_mcp() { # CONFIG SAFETY URL
 		say "  mcp_servers.myboard was already gone from $1"
 	elif [ "$uh_has" = "$(json_quote "$3")" ]; then
 		act "hermes config unset mcp_servers.myboard" hermes_quiet config unset mcp_servers.myboard || return 1
+		hermes_drop_empty "$1"
 	else
 		say "  kept mcp_servers.myboard in $1: it changed after install"
 	fi
 	report_safety "$2"
 }
 
-undo_hermes_hook() { # CONFIG SAFETY COMMAND
+undo_hermes_hook() { # CONFIG SAFETY COMMAND EVENT (pre_llm_call or post_tool_call)
 	need_hermes "the hook in $1" && hermes_same_config "$1" || return 1
-	uk_rows=$(hermes_hook_rows)
+	uk_rows=$(hermes_hook_rows "$4")
 	if ! printf '%s\n' "$uk_rows" | grep -q -x -F -- "$3"; then
-		say "  MyBoard's hook was already gone from $1"
+		say "  MyBoard's $4 hook was already gone from $1"
 	elif [ "$uk_rows" = "$3" ]; then
-		act "hermes config unset hooks.pre_llm_call" hermes_quiet config unset hooks.pre_llm_call || return 1
+		act "hermes config unset hooks.$4" hermes_quiet config unset "hooks.$4" || return 1
+		hermes_drop_empty "$1"
 	else
-		warn "MyBoard's hook stays in $1: hooks.pre_llm_call now holds other hooks too, and MyBoard never rewrites them; take out the one running $3 by hand"
+		warn "MyBoard's hook stays in $1: hooks.$4 now holds other hooks too, and MyBoard never rewrites them; take out the one running $3 by hand"
 		return 1
 	fi
 	report_safety "$2"
@@ -1789,11 +1903,13 @@ install_cursor() {
 		cursor URL="$BOARD_ORIGIN/api/mcp" TOKEN="$BOARD_TOKEN" && make_private "$cu_dir/mcp.json" || cu_status=1
 	# hooks.json needs "version": 1, which a file of the person's already has: theirs is kept.
 	# An empty file is no config yet, and gets it.
-	cu_hooks='"hooks":{"sessionStart":[{"$match":"command~{{HOOK}}","command":"{{START}}"}],"beforeSubmitPrompt":[{"$match":"command~{{HOOK}}","command":"{{PROMPT}}"}],"stop":[{"$match":"command~{{HOOK}}","command":"{{STOP}}"}]}'
+	# afterFileEdit runs after the agent edits a file, so a record written inside a board gets its
+	# activity line (plans/0059 1.8). Cursor documents no to-do tool, so there is no progress to send.
+	cu_hooks='"hooks":{"sessionStart":[{"$match":"command~{{HOOK}}","command":"{{START}}"}],"beforeSubmitPrompt":[{"$match":"command~{{HOOK}}","command":"{{PROMPT}}"}],"afterFileEdit":[{"$match":"command~{{HOOK}}","command":"{{TOOL}}"}],"stop":[{"$match":"command~{{HOOK}}","command":"{{STOP}}"}]}'
 	if [ -s "$(resolve_path "$cu_dir/hooks.json")" ]; then cu_hooks="{$cu_hooks}"; else cu_hooks="{\"version\":1,$cu_hooks}"; fi
 	# An entry is found again by the hook path as its command quotes it (a ' in it becomes '\'').
 	merge_json "$cu_dir/hooks.json" "$cu_hooks" cursor HOOK="$(sh_quote "$HOOK")" START="$(hook_command session-start cursor)" \
-		PROMPT="$(hook_command prompt cursor)" STOP="$(hook_command stop cursor)" || cu_status=1
+		PROMPT="$(hook_command prompt cursor)" TOOL="$(hook_command tool cursor)" STOP="$(hook_command stop cursor)" || cu_status=1
 	install_skill "$cu_dir/skills/myboard" cursor || cu_status=1
 	write_file "$cu_dir/rules/myboard.mdc" 644 cursor "$(emit_cursor_rule)" || cu_status=1
 	if [ "$cu_status" = 0 ]; then
@@ -1823,6 +1939,7 @@ install_gemini() {
 	ge_url=$(json_quote "$BOARD_ORIGIN/api/mcp") &&
 		ge_start=$(json_quote "$(hook_command session-start gemini)") &&
 		ge_prompt=$(json_quote "$(hook_command prompt gemini)") &&
+		ge_tool=$(json_quote "$(hook_command tool gemini)") &&
 		ge_stop=$(json_quote "$(hook_command stop gemini)") || {
 		row gemini yes "$ge_action" "failed: a path holds a control character"
 		return 1
@@ -1853,6 +1970,7 @@ EOF
   "hooks": {
     "SessionStart": [{ "hooks": [{ "name": "myboard-session-start", "type": "command", "command": $ge_start, "timeout": 10000 }] }],
     "BeforeAgent": [{ "hooks": [{ "name": "myboard-prompt", "type": "command", "command": $ge_prompt, "timeout": 10000 }] }],
+    "AfterTool": [{ "matcher": "write_file|replace|write_todos", "hooks": [{ "name": "myboard-tool", "type": "command", "command": $ge_tool, "timeout": 10000 }] }],
     "AfterAgent": [{ "hooks": [{ "name": "myboard-stop", "type": "command", "command": $ge_stop, "timeout": 10000 }] }]
   }
 }
@@ -2150,7 +2268,7 @@ report_safety() { # SAFETY: say that the safety copy stays, if there is one, onc
 	[ "$1" = - ] || [ ! -e "$1" ] && return 0
 	case $NL$REPORTED in *"$NL$1$NL"*) return 0 ;; esac
 	REPORTED=$REPORTED$1$NL
-	say "  the safety copy $1 stays: MyBoard never restores it by itself"
+	say "  the safety copy $1 stays"
 }
 
 undo_json() { # TARGET SAFETY RECORD
@@ -2173,8 +2291,19 @@ undo_json() { # TARGET SAFETY RECORD
 	uj_status=$(printf '%s\n' "$uj_answer" | tail -n 1)
 	case $uj_status in
 		changed)
+			# MyBoard's settings were all that changed since its first edit: the file holds the same
+			# JSON as the safety copy taken then, so that copy's bytes go back, mode and all, rather
+			# than the JSON tool's rewrite of them (the A4 review: never a byte you didn't write).
+			uj_back=0
+			if [ "$2" != - ] && [ -f "$2" ] && [ "$(json_engine same "$uj_tmp" "$2" -)" = same ] && cp -p "$2" "$uj_tmp"; then
+				uj_back=1
+			fi
 			if mv -f "$uj_tmp" "$uj_target"; then
-				say "  took MyBoard's settings out of $1"
+				if [ "$uj_back" = 1 ]; then
+					say "  put $1 back as it was before MyBoard, from $2"
+				else
+					say "  took MyBoard's settings out of $1"
+				fi
 			else
 				uj_status=failed
 			fi
@@ -2320,7 +2449,9 @@ undo_line() { # APP KIND TARGET SAFETY DATA: take back one recorded line; 1 keep
 		codex-marketplace) need_codex "$3" && undo_market codex "$3" "codex plugin marketplace remove $3" codex_cli plugin marketplace remove "$3" ;;
 		codex-mcp) undo_codex_mcp "$3" "$4" "$5" ;;
 		hermes-mcp) undo_hermes_mcp "$3" "$4" "$5" ;;
-		hermes-hook) undo_hermes_hook "$3" "$4" "$5" ;;
+		hermes-hook) undo_hermes_hook "$3" "$4" "$5" pre_llm_call ;;
+		hermes-tool-hook) undo_hermes_hook "$3" "$4" "$5" post_tool_call ;;
+		hermes-left) undo_hermes_left "$3" "$4" "$5" ;;
 		json) undo_json "$3" "$4" "$5" ;;
 		block) undo_block "$3" "$4" "$5" ;;
 		file) undo_file "$3" "$4" "$5" ;;

@@ -1,5 +1,5 @@
 {
-  "description": "MyBoard: UserPromptSubmit captures the request in the folder's project; Stop reminds about requests still open.",
+  "description": "MyBoard: UserPromptSubmit captures the request in the folder's project; PostToolUse after apply_patch gives a record file written inside a board its activity line; Stop reminds about requests still open and writes the turn's journal entry.",
   "hooks": {
     "UserPromptSubmit": [
       {
@@ -15,6 +15,26 @@
               "client": "codex"
             },
             "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "myboard",
+            "tool": "board_tool",
+            "input": {
+              "tool": "${tool_name}",
+              "patch": "${tool_input.command}",
+              "session_id": "${session_id}",
+              "cwd": "${cwd}",
+              "client": "codex"
+            },
+            "timeout": 5
           }
         ]
       }

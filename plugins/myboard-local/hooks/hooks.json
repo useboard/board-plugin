@@ -17,6 +17,50 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:myboard-local:myboard",
+            "tool": "board_tool",
+            "input": {
+              "tool": "${tool_name}",
+              "file_path": "${tool_input.file_path}",
+              "notebook_path": "${tool_input.notebook_path}",
+              "session_id": "${session_id}",
+              "cwd": "${cwd}",
+              "client": "claude-code"
+            },
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "TodoWrite|TaskCreate|TaskUpdate",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "plugin:myboard-local:myboard",
+            "tool": "board_tool",
+            "input": {
+              "tool": "${tool_name}",
+              "todos": "${tool_input.todos}",
+              "task_id": "${tool_input.taskId}",
+              "created_id": "${tool_response.task.id}",
+              "subject": "${tool_input.subject}",
+              "status": "${tool_input.status}",
+              "active_form": "${tool_input.activeForm}",
+              "session_id": "${session_id}",
+              "cwd": "${cwd}",
+              "client": "claude-code"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

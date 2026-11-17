@@ -203,6 +203,8 @@ def write(out, text, source):
 def engine(args):
     mode, path, out = args[0], args[1], args[2]
     text, root = load(path)
+    if mode == "same":
+        return "same" if canon(root) == canon(load(out)[1]) else "differ"
     if not isinstance(root, dict):
         raise Refusal("its top level is %s, not an object" % kind(root))
     start = canon(root)

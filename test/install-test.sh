@@ -494,10 +494,37 @@ const home = process.env.HERMES_HOME || `${process.env.HOME}/.hermes`
 const state = `${process.env.STUB_STATE}/hermes-config.json`
 fs.mkdirSync(process.env.STUB_STATE, { recursive: true })
 const load = () => (fs.existsSync(state) ? JSON.parse(fs.readFileSync(state, 'utf8')) : {})
-const save = (c) => fs.writeFileSync(state, JSON.stringify(c, null, 2))
 const walk = (c, key) => key.split('.').reduce((o, k) => (o && typeof o === 'object' && k in o ? o[k] : undefined), c)
 // Python's json.dumps: ", " and ": " separators, non-ASCII kept.
 const dumps = (v) => JSON.stringify(v).replace(/("(?:[^"\\]|\\.)*")|([,:])/g, (m, s, p) => s || `${p} `)
+// config.yaml, kept as Hermes 0.20.4 keeps it (measured): a read never makes it, a set makes it, a
+// save rewrites it whole and drops its comments, and an unset of the last key leaves {}. The state
+// above stands for what Hermes parses; the file is what a person sees. A state seeded by a test is
+// a config the person had: the file is made from it first. When the file is put back to what it was
+// before the stub first saved (or removed, having not been there), by anyone but the stub, the
+// state goes back with it.
+const cfg = `${home}/config.yaml`
+const orig = `${process.env.STUB_STATE}/hermes-orig.yaml`
+const seed = `${process.env.STUB_STATE}/hermes-seed.json`
+const wrote = `${process.env.STUB_STATE}/hermes-wrote.yaml`
+const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null)
+if (!fs.existsSync(seed)) {
+  if (fs.existsSync(state) && !fs.existsSync(cfg)) { fs.mkdirSync(home, { recursive: true }); fs.writeFileSync(cfg, dumps(load()) + '\n') }
+  fs.writeFileSync(seed, JSON.stringify(load()))
+  if (fs.existsSync(cfg)) fs.copyFileSync(cfg, orig)
+}
+if (fs.existsSync(wrote) && read(cfg) !== read(wrote) && (read(cfg) === null || read(cfg) === read(orig))) {
+  fs.writeFileSync(state, read(seed))
+  fs.rmSync(wrote)
+}
+const save = (c) => {
+  fs.writeFileSync(state, JSON.stringify(c, null, 2))
+  const kept = (read(orig) ?? '').split('\n').filter((l) => l.trim() && !l.trim().startsWith('#'))
+  const body = [...kept, ...(Object.keys(c).length ? [dumps(c)] : [])]
+  fs.mkdirSync(home, { recursive: true })
+  fs.writeFileSync(cfg, body.length ? body.join('\n') + '\n' : '{}\n')
+  fs.copyFileSync(cfg, wrote)
+}
 const [cmd, sub, ...rest] = args
 if (cmd !== 'config') { console.error(`stub hermes: unexpected: ${args.join(' ')}`); process.exit(2) }
 if (sub === 'path') console.log(`${home}/config.yaml`)
@@ -802,6 +829,7 @@ check "codex uninstall without codex on PATH: says so and keeps the record" \
 section "install.sh: Hermes (run with $ISH)"
 HH2=$RUN/homes/hermes
 HCMD="'$HH2/.myboard/hook.sh' prompt hermes"
+HTCMD="'$HH2/.myboard/hook.sh' tool hermes"
 mkdir -p "$HH2/.hermes"
 printf '# my own config\nmodel:\n  default: x\n' > "$HH2/.hermes/config.yaml"
 printf 'OPENROUTER_API_KEY=keep-me\n' > "$HH2/.hermes/.env"
@@ -813,6 +841,8 @@ check "hermes: mcp_servers.myboard is the board, its token by reference, the fol
   jtrue "$HS" "JSON.stringify(d.mcp_servers.myboard) === JSON.stringify({url: '$ORIGIN/api/mcp', headers: {Authorization: 'Bearer \${MCP_MYBOARD_API_KEY}', 'x-myboard-folder': '\${workspaceFolder}'}})"
 check "hermes: hooks.pre_llm_call runs hook.sh prompt hermes, through shlex" \
   jtrue "$HS" "JSON.stringify(d.hooks.pre_llm_call) === JSON.stringify([{command: process.argv[3], timeout: 10}])" "$HCMD"
+check "hermes: hooks.post_tool_call runs hook.sh tool hermes after write_file, patch and todo (plans/0059 1.8)" \
+  jtrue "$HS" "JSON.stringify(d.hooks.post_tool_call) === JSON.stringify([{matcher: 'write_file|patch|todo', command: process.argv[3], timeout: 10}])" "$HTCMD"
 check "hermes: the token is in .env as MCP_MYBOARD_API_KEY, between MyBoard's markers, mode 600 kept" \
   sh -c '[ "$(cat "$1")" = "$(printf "OPENROUTER_API_KEY=keep-me\n# >>> myboard >>>\nMCP_MYBOARD_API_KEY=%s\n# <<< myboard <<<" "$2")" ] && [ "$(ls -l "$1" | cut -c1-10)" = "-rw-------" ]' \
   sh "$HH2/.hermes/.env" "$TOKEN"
@@ -820,18 +850,28 @@ check "hermes: the skill is in ~/.hermes/skills/myboard" cmp -s "$HH2/.hermes/sk
 check "hermes: config.yaml gets a safety copy before Hermes rewrites it" \
   sh -c 'set -- "$1"/config.yaml.*.bak; [ $# -eq 1 ] && grep -q "my own config" "$1"' sh "$HH2/.hermes"
 check "hermes: says Hermes asks once before it runs the hook" has "$OUT" "Allow this hook to run?"
-check "hermes: the final message tells the person to approve MyBoard's hook once, at Hermes's question" \
-  in_next "$OUT" "^Approve MyBoard's hook once in Hermes: .*answer y .*\"Allow this hook to run?\""
+check "hermes: the final message tells the person to approve MyBoard's hooks once each, at Hermes's question" \
+  in_next "$OUT" "^Approve MyBoard's hooks once in Hermes: .*answer y .*\"Allow this hook to run?\", once for each"
 inst hermes --yes --only hermes
 check "hermes again: exits 0 and sets nothing twice" \
-  sh -c '[ "$1" -eq 0 ] && [ "$(grep -c "config set mcp_servers.myboard" "$2")" = 1 ] && [ "$(grep -c "config set hooks.pre_llm_call" "$2")" = 1 ]' sh "$CODE" "$RUN/stub-hermes.log"
+  sh -c '[ "$1" -eq 0 ] && [ "$(grep -c "config set mcp_servers.myboard" "$2")" = 1 ] && [ "$(grep -c "config set hooks.pre_llm_call" "$2")" = 1 ] && [ "$(grep -c "config set hooks.post_tool_call" "$2")" = 1 ]' sh "$CODE" "$RUN/stub-hermes.log"
 inst hermes --yes --dry-run --uninstall
 check "hermes dry run uninstall: unsets nothing" sh -c '! grep -q "config unset" "$1"' sh "$RUN/stub-hermes.log"
 inst hermes --yes --uninstall
 check "hermes uninstall: exits 0" test "$CODE" -eq 0
-check "hermes uninstall: Hermes's config is back as it was" jtrue "$HS" "Object.keys(d).length === 0"
+check "hermes uninstall: config.yaml is back byte for byte, its comment too (Hermes drops comments when it saves)" \
+  sh -c 'printf "# my own config\nmodel:\n  default: x\n" | cmp -s - "$1"' sh "$HH2/.hermes/config.yaml"
+check "hermes uninstall: Hermes's config is back as it was, none of MyBoard's settings left in it" jtrue "$HS" "Object.keys(d).length === 0"
 check "hermes uninstall: .env keeps only the person's lines" test "$(cat "$HH2/.hermes/.env")" = "OPENROUTER_API_KEY=keep-me"
 check "hermes uninstall: the skill is gone" test ! -e "$HH2/.hermes/skills/myboard"
+
+HN=$RUN/homes/hermes-new
+mkdir -p "$HN/.hermes"
+inst hermes-new --yes --token "$TOKEN" --only hermes
+check "hermes, no config.yaml yet: Hermes makes it for MyBoard's settings" sh -c '[ "$1" -eq 0 ] && [ -f "$2" ]' sh "$CODE" "$HN/.hermes/config.yaml"
+inst hermes-new --yes --uninstall
+check "... and uninstall removes it, never leaving {} in a file the person never had" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -e "$2" ]' sh "$CODE" "$HN/.hermes/config.yaml"
 
 mkdir -p "$RUN/stub-hermes-theirs"
 printf '{"mcp_servers":{"myboard":{"url":"https://someone.else/mcp"}}}' > "$RUN/stub-hermes-theirs/hermes-config.json"
@@ -851,8 +891,9 @@ mkdir -p "$RUN/stub-hermes-hooks"
 printf '{"hooks":{"pre_llm_call":[{"command":"/usr/local/bin/their-hook.sh"}]}}' > "$RUN/stub-hermes-hooks/hermes-config.json"
 inst hermes-hooks --yes --token "$TOKEN" --only hermes
 check "hermes: pre_llm_call hooks already there are never rewritten: the hook is left to add by hand" \
-  sh -c '[ "$1" -ne 0 ] && ! grep -q "config set hooks" "$2" && grep -q "config set mcp_servers.myboard" "$2" && printf "%s" "$3" | grep -q "by hand"' \
+  sh -c '[ "$1" -ne 0 ] && ! grep -q "config set hooks.pre_llm_call" "$2" && grep -q "config set mcp_servers.myboard" "$2" && printf "%s" "$3" | grep -q "by hand"' \
   sh "$CODE" "$RUN/stub-hermes-hooks.log" "$OUT"
+check "... while the tool hook, whose list was empty, is set" grep -q "config set hooks.post_tool_call" "$RUN/stub-hermes-hooks.log"
 check "... and its other hook is untouched" jtrue "$RUN/stub-hermes-hooks/hermes-config.json" "d.hooks.pre_llm_call.length === 1 && d.hooks.pre_llm_call[0].command === '/usr/local/bin/their-hook.sh'"
 
 inst hermes-notoken --yes --only hermes
@@ -870,19 +911,84 @@ check "hermes dry run: never runs hermes (a first run would make its home), writ
 
 inst hermes-changed --yes --token "$TOKEN" --only hermes
 node -e 'const f=process.argv[1],fs=require("fs"),d=JSON.parse(fs.readFileSync(f,"utf8")); d.mcp_servers.myboard.url="https://mine.example/mcp"; d.hooks.pre_llm_call.push({command:"/mine.sh"}); fs.writeFileSync(f,JSON.stringify(d))' "$RUN/stub-hermes-changed/hermes-config.json"
+# ... as the person would make them, through Hermes, which saves config.yaml whole.
+env -i PATH="$STUBS:/usr/bin:/bin" HOME="$RUN/homes/hermes-changed" STUB_LOG="$RUN/stub-hermes-changed.log" STUB_STATE="$RUN/stub-hermes-changed" \
+  "$STUBS/hermes" config set model.default '"mine"' > /dev/null
 inst hermes-changed --yes --uninstall
 check "hermes uninstall after the person changed things: keeps them, says so, and keeps the record" \
   sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "mcp_servers.myboard" && printf "%s" "$2" | grep -q "by hand" && grep -q hermes-hook "$3"' \
   sh "$CODE" "$OUT" "$RUN/homes/hermes-changed/.myboard/installed"
 check "... and both of the person's entries are still there" \
   jtrue "$RUN/stub-hermes-changed/hermes-config.json" "d.mcp_servers.myboard.url === 'https://mine.example/mcp' && d.hooks.pre_llm_call.length === 2"
+check "... while MyBoard's tool hook, which they left alone, is taken back" \
+  jtrue "$RUN/stub-hermes-changed/hermes-config.json" "d.hooks.post_tool_call === undefined"
+
+mkdir -p "$RUN/stub-hermes-toolhooks"
+printf '{"hooks":{"post_tool_call":[{"matcher":"terminal","command":"/usr/local/bin/their-audit.sh"}]}}' > "$RUN/stub-hermes-toolhooks/hermes-config.json"
+inst hermes-toolhooks --yes --token "$TOKEN" --only hermes
+check "hermes: post_tool_call hooks already there are never rewritten either: the tool hook is left to add by hand" \
+  sh -c '[ "$1" -ne 0 ] && ! grep -q "config set hooks.post_tool_call" "$2" && grep -q "config set hooks.pre_llm_call" "$2" && printf "%s" "$3" | grep -q "under hooks.post_tool_call"' \
+  sh "$CODE" "$RUN/stub-hermes-toolhooks.log" "$OUT"
+check "... and theirs is untouched" jtrue "$RUN/stub-hermes-toolhooks/hermes-config.json" "d.hooks.post_tool_call.length === 1 && d.hooks.post_tool_call[0].command === '/usr/local/bin/their-audit.sh'"
+inst hermes-toolhooks --yes --uninstall
+check "... and uninstall takes back only MyBoard's prompt hook and server, theirs kept" \
+  jtrue "$RUN/stub-hermes-toolhooks/hermes-config.json" "JSON.stringify(d) === JSON.stringify({hooks: {post_tool_call: [{matcher: 'terminal', command: '/usr/local/bin/their-audit.sh'}]}})"
+
+# ------------------------------------------------------------- upgrade from the installer before A4
+section "install.sh: over an install made before the tool hooks (run with $ISH)"
+if git -C "$REPO" show c9a1758:install.sh > "$RUN/install-c9a1758.sh" 2> /dev/null; then
+  UH=$RUN/homes/upgrade
+  mkdir -p "$UH/.cursor" "$UH/.gemini"
+  printf '{\n  "version": 1,\n  "hooks": {\n    "stop": [\n      {\n        "command": "./their-stop.sh"\n      }\n    ]\n  }\n}\n' > "$UH/.cursor/hooks.json"
+  printf '{}\n' > "$UH/.gemini/settings.json"
+  cp "$UH/.cursor/hooks.json" "$RUN/upgrade-cursor.before"
+  IINSTALL=$RUN/install-c9a1758.sh
+  inst upgrade --yes --token "$TOKEN" --only cursor,gemini,hermes
+  check "before: the c9a1758 installer installs Cursor, Gemini and Hermes with no tool hook" \
+    sh -c '[ "$1" -eq 0 ] && node -e "const fs=require(\"fs\"), c=JSON.parse(fs.readFileSync(process.argv[1],\"utf8\")), g=JSON.parse(fs.readFileSync(process.argv[2],\"utf8\")), h=JSON.parse(fs.readFileSync(process.argv[3],\"utf8\")); process.exit(!c.hooks.afterFileEdit && !g.hooks.AfterTool && !(h.hooks||{}).post_tool_call ? 0 : 1)" "$2/.cursor/hooks.json" "$2/.gemini/extensions/myboard/hooks/hooks.json" "$3"' \
+    sh "$CODE" "$UH" "$RUN/stub-upgrade/hermes-config.json"
+  IINSTALL=
+  inst upgrade --yes --only cursor,gemini,hermes
+  check "this installer over it adds afterFileEdit, AfterTool and post_tool_call, once each" \
+    sh -c '[ "$1" -eq 0 ] && node -e "const fs=require(\"fs\"), c=JSON.parse(fs.readFileSync(process.argv[1],\"utf8\")), g=JSON.parse(fs.readFileSync(process.argv[2],\"utf8\")), h=JSON.parse(fs.readFileSync(process.argv[3],\"utf8\")); process.exit(c.hooks.afterFileEdit.length === 1 && c.hooks.stop.length === 2 && g.hooks.AfterTool.length === 1 && h.hooks.post_tool_call.length === 1 && h.hooks.pre_llm_call.length === 1 ? 0 : 1)" "$2/.cursor/hooks.json" "$2/.gemini/extensions/myboard/hooks/hooks.json" "$3"' \
+    sh "$CODE" "$UH" "$RUN/stub-upgrade/hermes-config.json"
+  inst upgrade --yes --uninstall
+  check "... and uninstall takes all of it back: Cursor's hooks.json as it was, no extension, Hermes's config empty" \
+    sh -c '[ "$1" -eq 0 ] && cmp -s "$2/.cursor/hooks.json" "$3" && [ ! -e "$2/.gemini/extensions/myboard" ] && node -e "process.exit(Object.keys(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"))).length === 0 ? 0 : 1)" "$4"' \
+    sh "$CODE" "$UH" "$RUN/upgrade-cursor.before" "$RUN/stub-upgrade/hermes-config.json"
+  check "... and the config.yaml Hermes made for the old install is gone, not left as {}, with no safety copy of it" \
+    sh -c '[ ! -e "$1/config.yaml" ] && [ -z "$(find "$1" -name "config.yaml*" -print)" ]' sh "$UH/.hermes"
+
+  XU=$RUN/homes/upgrade-cx/.codex
+  mkdir -p "$XU"
+  printf 'model = "x"\n' > "$XU/config.toml"
+  # As a board at https://self.example serves each: only the default-origin line differs.
+  for u in "$INSTALL:served-upgrade-https" "$RUN/install-c9a1758.sh:served-c9a1758"; do
+    sed "s|^MYBOARD_DEFAULT_ORIGIN='[^']*'\$|MYBOARD_DEFAULT_ORIGIN='https://self.example'|" "${u%:*}" > "$RUN/${u##*:}.sh"
+  done
+  IINSTALL=$RUN/served-c9a1758.sh
+  inst upgrade-cx --yes --token "$TOKEN" --only codex
+  check "before: the c9a1758 installer connects Codex without the plugin, two hooks" \
+    jtrue "$XU/hooks.json" "Object.keys(d.hooks).sort().join() === 'Stop,UserPromptSubmit'"
+  IINSTALL=$RUN/served-upgrade-https.sh
+  inst upgrade-cx --yes --only codex
+  check "this installer over it keeps the two hooks, once each: a hosted board gets no tool hook" \
+    jtrue "$XU/hooks.json" "Object.keys(d.hooks).sort().join() === 'Stop,UserPromptSubmit' && d.hooks.Stop.length === 1 && d.hooks.UserPromptSubmit.length === 1"
+  inst upgrade-cx --yes --uninstall
+  IINSTALL=
+  check "... and uninstall takes both back: no hooks.json, config.toml as it was" \
+    sh -c '[ "$1" -eq 0 ] && [ ! -e "$2/hooks.json" ] && [ "$(cat "$2/config.toml")" = "model = \"x\"" ]' sh "$CODE" "$XU"
+else
+  printf 'SKIP  no git history with c9a1758 here, so the upgrade from it is not tested\n'
+fi
 
 # ----------------------------------------------------------------------------------- Cursor
 section "install.sh: Cursor (run with $ISH)"
 CH2=$RUN/homes/cursor
 mkdir -p "$CH2/.cursor"
-printf '{\n  "mcpServers": {\n    "theirs": {\n      "url": "https://t.example/mcp"\n    }\n  }\n}\n' > "$CH2/.cursor/mcp.json"
-printf '{\n  "version": 1,\n  "hooks": {\n    "stop": [\n      {\n        "command": "./their-stop.sh"\n      }\n    ]\n  }\n}\n' > "$CH2/.cursor/hooks.json"
+printf '{"mcpServers": {"theirs": {"url": "https://t.example/mcp"}}}\n' > "$CH2/.cursor/mcp.json"
+chmod 644 "$CH2/.cursor/mcp.json"
+printf '{\n    "version": 1,\n    "hooks": {\n        "stop": [{"command": "./their-stop.sh"}]\n    }\n}\n' > "$CH2/.cursor/hooks.json"
 cp "$CH2/.cursor/mcp.json" "$RUN/cursor-mcp.before"
 cp "$CH2/.cursor/hooks.json" "$RUN/cursor-hooks.before"
 inst cursor --yes --token-file "$RUN/token-file" --only cursor
@@ -892,6 +998,8 @@ check "cursor: mcp.json gets myboard with the bearer and \${workspaceFolder}, be
   jtrue "$CH2/.cursor/mcp.json" "d.mcpServers.theirs.url === 'https://t.example/mcp' && JSON.stringify(d.mcpServers.myboard) === JSON.stringify({url: '$ORIGIN/api/mcp', headers: {Authorization: 'Bearer $TOKEN', 'x-myboard-folder': '\${workspaceFolder}'}})"
 check "cursor: hooks.json runs hook.sh on sessionStart, beforeSubmitPrompt and stop, after their hook" \
   jtrue "$CH2/.cursor/hooks.json" "d.version === 1 && d.hooks.sessionStart[0].command === process.argv[3] + ' session-start cursor' && d.hooks.beforeSubmitPrompt[0].command === process.argv[3] + ' prompt cursor' && d.hooks.stop.length === 2 && d.hooks.stop[0].command === './their-stop.sh' && d.hooks.stop[1].command === process.argv[3] + ' stop cursor'" "$CQ"
+check "cursor: afterFileEdit runs hook.sh tool cursor, so an edit inside a board reaches it (plans/0059 1.8)" \
+  jtrue "$CH2/.cursor/hooks.json" "d.hooks.afterFileEdit.length === 1 && d.hooks.afterFileEdit[0].command === process.argv[3] + ' tool cursor'" "$CQ"
 check "cursor: the skill and an always-applied rule" \
   sh -c 'cmp -s "$1/skills/myboard/SKILL.md" "$2" && grep -q "alwaysApply: true" "$1/rules/myboard.mdc"' sh "$CH2/.cursor" "$REPO/shared/skills/myboard/SKILL.md"
 check "cursor: notes that Cursor can also load the Claude Code plugin" has "$OUT" "Third-Party"
@@ -900,8 +1008,8 @@ check "cursor again: changes nothing" sh -c '[ "$1" -eq 0 ] && [ "$(printf "%s" 
 inst cursor --yes --uninstall
 # jsame A B: the two files hold the same JSON
 jsame() { node -e 'const r = (f) => JSON.stringify(JSON.parse(require("fs").readFileSync(f, "utf8"))); process.exit(r(process.argv[1]) === r(process.argv[2]) ? 0 : 1)' "$1" "$2"; }
-cursor_back() { jsame "$CH2/.cursor/mcp.json" "$RUN/cursor-mcp.before" && jsame "$CH2/.cursor/hooks.json" "$RUN/cursor-hooks.before"; }
-check "cursor uninstall: mcp.json and hooks.json are back as they were" cursor_back
+cursor_back() { cmp -s "$CH2/.cursor/mcp.json" "$RUN/cursor-mcp.before" && cmp -s "$CH2/.cursor/hooks.json" "$RUN/cursor-hooks.before" && [ "$(mode "$CH2/.cursor/mcp.json")" = "-rw-r--r--" ]; }
+check "cursor uninstall: mcp.json and hooks.json are back byte for byte, in their own formatting, and mcp.json's mode too" cursor_back
 check "cursor uninstall: the skill and rule are gone" sh -c '[ ! -e "$1/skills/myboard" ] && [ ! -e "$1/rules/myboard.mdc" ]' sh "$CH2/.cursor"
 
 mkdir -p "$RUN/homes/cursor-new/.cursor"
@@ -973,6 +1081,8 @@ check "gemini: the extension declares myboard over streamable HTTP, with the bea
 check "gemini: the manifest is mode 600 (it holds the token)" test "$(mode "$GE/gemini-extension.json")" = "-rw-------"
 check "gemini: hooks: SessionStart, BeforeAgent and AfterAgent run hook.sh for gemini" \
   jtrue "$GE/hooks/hooks.json" "const c = (e) => d.hooks[e][0].hooks[0]; c('SessionStart').command === process.argv[3] + ' session-start gemini' && c('BeforeAgent').command === process.argv[3] + ' prompt gemini' && c('AfterAgent').command === process.argv[3] + ' stop gemini' && c('BeforeAgent').type === 'command' && c('BeforeAgent').timeout === 10000" "'$GH/.myboard/hook.sh'"
+check "gemini: AfterTool runs hook.sh tool gemini after write_file, replace and write_todos only" \
+  jtrue "$GE/hooks/hooks.json" "const g = d.hooks.AfterTool[0]; d.hooks.AfterTool.length === 1 && g.matcher === 'write_file|replace|write_todos' && g.hooks[0].command === process.argv[3] + ' tool gemini' && g.hooks[0].type === 'command' && g.hooks[0].timeout === 10000" "'$GH/.myboard/hook.sh'"
 check "gemini: GEMINI.md and the skill" sh -c 'cmp -s "$1/GEMINI.md" "$2/gemini/GEMINI.md" && cmp -s "$1/skills/myboard/SKILL.md" "$2/shared/skills/myboard/SKILL.md"' sh "$GE" "$REPO"
 check "antigravity: not detected without its folders" sh -c 'printf "%s\n" "$1" | grep -E -q "^antigravity +no "' sh "$OUT"
 
@@ -1018,9 +1128,10 @@ weird_hooks() {
       ...Object.values(JSON.parse(fs.readFileSync(h + "/.cursor/hooks.json", "utf8")).hooks).map((g) => g[0].command),
       ...Object.values(JSON.parse(fs.readFileSync(h + "/.gemini/extensions/myboard/hooks/hooks.json", "utf8")).hooks).map((g) => g[0].hooks[0].command),
       ...JSON.parse(fs.readFileSync(process.argv[2], "utf8")).hooks.pre_llm_call.map((x) => x.command),
+      ...JSON.parse(fs.readFileSync(process.argv[2], "utf8")).hooks.post_tool_call.map((x) => x.command),
     ]
     process.stdout.write(cmds.join("\n") + "\n")' "$IHOME" "$RUN/stub-weird2/hermes-config.json" > "$RUN/weird-cmds" || return 1
-  [ "$(wc -l < "$RUN/weird-cmds" | tr -d ' ')" = 7 ] || return 1
+  [ "$(wc -l < "$RUN/weird-cmds" | tr -d ' ')" = 10 ] || return 1
   while IFS= read -r c; do
     # The first word, as a shell reads it, is the hook path; nothing else may run.
     first=$(sh -c "set -- $c; printf '%s' \"\$1\"") || return 1
@@ -1032,7 +1143,7 @@ check "a HOME with spaces, quotes, a backslash and \$(...): Cursor, Gemini, Anti
 check "... and every hook command written names the hook path exactly" weird_hooks
 inst weird2 --yes --only cursor
 check "... and a second run finds its Cursor hooks again instead of adding them twice" \
-  jtrue "$IHOME/.cursor/hooks.json" "d.hooks.sessionStart.length === 1 && d.hooks.beforeSubmitPrompt.length === 1 && d.hooks.stop.length === 1"
+  jtrue "$IHOME/.cursor/hooks.json" "d.hooks.sessionStart.length === 1 && d.hooks.beforeSubmitPrompt.length === 1 && d.hooks.afterFileEdit.length === 1 && d.hooks.stop.length === 1"
 inst weird2 --yes --uninstall
 check "... and uninstalls, leaving their folders as they were" \
   sh -c '[ "$1" -eq 0 ] && [ ! -e "$2/.myboard" ] && [ -z "$(find "$2/.cursor" "$2/.gemini" -type f ! -name settings.json -print)" ]' sh "$CODE" "$IHOME"
@@ -1074,6 +1185,8 @@ check "... config.toml gains [mcp_servers.myboard] at the board, with board_writ
   sh -c '[ "$(cat "$1")" = "$(printf "model = \"x\"\n\n%s" "$2")" ]' sh "$XH/config.toml" "$(CXTABLE https://self.example)"
 check "... hooks.json gets the two mcp_tool hooks on that server" \
   jtrue "$XH/hooks.json" "const h = (e) => d.hooks[e][0].hooks[0]; h('UserPromptSubmit').type === 'mcp_tool' && h('UserPromptSubmit').server === 'myboard' && h('UserPromptSubmit').tool === 'board_capture' && h('UserPromptSubmit').input.client === 'codex' && h('Stop').tool === 'board_stop' && h('Stop').input.stop_hook_active === '\${stop_hook_active}' && h('Stop').timeout === 15"
+check "... and no PostToolUse: the board is hosted, a local file is nothing to it — the cloud plugin's hooks exactly" \
+  jtrue "$XH/hooks.json" "!d.hooks.PostToolUse && JSON.stringify(d.hooks) === JSON.stringify(JSON.parse(require('fs').readFileSync(process.argv[3], 'utf8')).hooks)" "$REPO/codex/myboard/hooks/hooks.json"
 check "... the skill goes to ~/.agents/skills/myboard" cmp -s "$RUN/homes/self-cx/.agents/skills/myboard/SKILL.md" "$REPO/shared/skills/myboard/SKILL.md"
 check "... and it says so, then asks for the sign-in and the approval" \
   sh -c 'printf "%s" "$1" | grep -q "without the plugin" && printf "%s" "$1" | grep -q "codex mcp login myboard" && printf "%s\n" "$1" | sed -n "/^Next:\$/,\$p" | grep -q "^Approve MyBoard.s hooks once in Codex"' sh "$OUT"
@@ -1425,6 +1538,15 @@ inst hm-term --yes --uninstall
 check "... so uninstall leaves no server and no hook" \
   sh -c '[ "$1" -eq 0 ] && [ "$2" = yes ]' sh "$CODE" "$(jtrue "$RUN/stub-hm-term/hermes-config.json" "!d.mcp_servers && !d.hooks" && echo yes)"
 
+mkdir -p "$RUN/homes/hmt-term/.hermes"
+inst_term hmt-term "config set hooks.post_tool_call" --yes --token "$TOKEN" --only hermes
+check "Hermes: TERM during config set hooks.post_tool_call: exit 130, the tool hook set and on record" \
+  sh -c '[ "$1" = 130 ] && [ "$2" = yes ] && grep -q "hermes-tool-hook" "$3"' \
+  sh "$CODE" "$(jtrue "$RUN/stub-hmt-term/hermes-config.json" "d.hooks && d.hooks.post_tool_call && d.hooks.post_tool_call.length === 1" && echo yes)" "$RUN/homes/hmt-term/.myboard/installed"
+inst hmt-term --yes --uninstall
+check "... so uninstall leaves no server and no hook of either kind" \
+  sh -c '[ "$1" -eq 0 ] && [ "$2" = yes ]' sh "$CODE" "$(jtrue "$RUN/stub-hmt-term/hermes-config.json" "!d.mcp_servers && !d.hooks" && echo yes)"
+
 # A record whose command never finished is taken back as a no-op, not an error.
 inst cc-gone --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code,codex
 : > "$RUN/stub-cc-gone/plugins"
@@ -1598,6 +1720,19 @@ EOF
   check "uninstall ($BACKEND): puts back the hook item MyBoard had replaced" \
     jtrue "$F" 'd.hooks.stop.length === 2 && d.hooks.stop[1].command === "/old/.myboard/hook.sh stop cursor"'
   check "uninstall ($BACKEND): never restores the safety copy" sh -c '! cmp -s "$1" "$2" && set -- "$1".*.bak && [ -e "$1" ]' sh "$F" "$D/original"
+
+  F=$D/untouched.json
+  printf '{ "keep":"me",\t"list": [1,2] }\n' > "$F"
+  chmod 604 "$F"
+  cp -p "$F" "$D/untouched.original"
+  lib "$H" <<'EOF'
+merge_json "$F" '{"mcpServers":{"myboard":{"url":"{{URL}}"}}}' test URL=https://x.example/api/mcp
+EOF
+  lib "$H" <<'EOF'
+YES=1; main_uninstall
+EOF
+  check "uninstall ($BACKEND): with nothing but MyBoard's settings changed, the file's own bytes and mode come back" \
+    sh -c 'cmp -s "$1" "$2" && [ "$(ls -l "$1" | cut -c1-10)" = "-rw----r--" ]' sh "$F" "$D/untouched.original"
 
   F=$D/new/created.json
   lib "$H" <<'EOF'

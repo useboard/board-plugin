@@ -1,8 +1,8 @@
 # What each app sends MyBoard, and what it expects back
 
-Checked 2026-10-02. This is the contract the board's hook answers are written against
-(`board_capture` and `board_stop` over MCP, and `POST /api/agents/hook` for `hook.sh`). Every fact
-is marked:
+Checked 2026-10-02; the tool hooks added 2026-11-17 (`plans/0059` 1.8, below). This is the contract
+the board's hook answers are written against (`board_capture`, `board_tool` and `board_stop` over
+MCP, and `POST /api/agents/hook` for `hook.sh`). Every fact is marked:
 
 - **Proven**: watched on this Mac against a stub board, with the version named.
 - **Docs**: the vendor's documentation, linked.
@@ -12,11 +12,11 @@ is marked:
 
 | App | How MyBoard is installed | How a prompt reaches the board | How the folder reaches the board | Approval the person gives once |
 |---|---|---|---|---|
-| Claude Code | plugin `myboard` / `myboard-local` | `mcp_tool` hooks: `board_capture`, `board_stop` | `cwd` in `board_capture` | none |
-| Codex ≥ 0.149.0 | plugin `myboard` / `myboard-local` (`codex/`) | `mcp_tool` hooks: `board_capture`, `board_stop` | `cwd` in `board_capture` | trust the hooks (TUI) |
-| Cursor | `~/.cursor/mcp.json`, `hooks.json`, skill, rule | `hook.sh` on `sessionStart`, `beforeSubmitPrompt`, `stop` | `workspace_roots` in the hook; `x-myboard-folder: ${workspaceFolder}` | turn the MCP server on |
-| Hermes | `hermes config set`, `.env`, skill | `hook.sh` on `pre_llm_call` | `cwd` in the hook; `x-myboard-folder: ${workspaceFolder}` | allow the shell hook |
-| Gemini CLI | extension `~/.gemini/extensions/myboard` | `hook.sh` on `SessionStart`, `BeforeAgent`, `AfterAgent` | `cwd` in the hook; `x-myboard-folder: ${workspacePath}` | none |
+| Claude Code | plugin `myboard` / `myboard-local` | `mcp_tool` hooks: `board_capture`, `board_tool`, `board_stop` | `cwd` in `board_capture` | none |
+| Codex ≥ 0.149.0 | plugin `myboard` / `myboard-local` (`codex/`) | `mcp_tool` hooks: `board_capture`, `board_stop`, and in `myboard-local` `board_tool` | `cwd` in `board_capture` | trust the hooks (TUI) |
+| Cursor | `~/.cursor/mcp.json`, `hooks.json`, skill, rule | `hook.sh` on `sessionStart`, `beforeSubmitPrompt`, `afterFileEdit`, `stop` | `workspace_roots` in the hook; `x-myboard-folder: ${workspaceFolder}` | turn the MCP server on |
+| Hermes | `hermes config set`, `.env`, skill | `hook.sh` on `pre_llm_call`, `post_tool_call` | `cwd` in the hook; `x-myboard-folder: ${workspaceFolder}` | allow each shell hook |
+| Gemini CLI | extension `~/.gemini/extensions/myboard` | `hook.sh` on `SessionStart`, `BeforeAgent`, `AfterTool`, `AfterAgent` | `cwd` in the hook; `x-myboard-folder: ${workspacePath}` | none |
 | Antigravity | plugin `~/.gemini/config/plugins/myboard` | none: the agent calls `board_log` | `board_open({folder})` by the agent | turn the plugin on |
 
 `hook.sh <event> <client>` posts the app's hook JSON unchanged to
@@ -27,6 +27,43 @@ command-hook app below, **the board's answer is exactly what the app reads**, in
 shape. It sends a payload of up to
 256 KB, or up to 8 MB when `client=hermes`; a larger one is not sent, and the app gets `{}`. It
 gives the board 2 s to connect and 5 s in all to answer, or 9 s for Hermes.
+
+### After a tool, and at the end of a turn (`plans/0059` 1.8)
+
+This Mac ran four CompanyOS project hooks the plugin did not carry. Each is now the board's work,
+reached by the plugin's hooks, so every install gets it:
+
+| Was (`board/scripts/`) | Now | Where |
+|---|---|---|
+| `record-writes.mjs`, PostToolUse on the edit tools | a record file written inside a board on the board's machine, and written in the last 10 s (its mtime), gets its activity line; one person's agent reporting the same record again within 30 s is folded into that line: the person in `actor`, the agent (the hook's `client`, with the MCP client's version) in `via`, `src: "tool-hook"`. Never a board-owned file (`AGENTS.md`, `milestones.md`, `board.yaml`…), a dot folder or a file backing many rows (`tasks.json`). Hosted, a local path names no record there: `{}`, nothing written | `board_tool`, `?event=tool` |
+| `todo-cards.mjs`, PostToolUse on TodoWrite | moved a card for `[card-id]` in a to-do, in `board/board/tasks.json`, which that board no longer has, so it moved nothing (see `bugs/0044` there). Instead the to-do list becomes the `progress` of the session's newest open request (`agent_requests.progress`), shown by `board_requests` | `board_tool`, `?event=tool` |
+| `journal.mjs --hook-stop`, Stop | one `auto: true` entry per turn in the session's board's `journal.jsonl`: files changed, edits by tool, the to-do count, the request. It names only files inside the project, relative to its root (at most 20; the journal is git-tracked, so a path elsewhere, `~/.ssh/config`, never reaches it), and counts the rest. Nothing is kept for it hosted, and a path over 4 KB is never kept. Skipped for a session that wrote its own note, after a continuation, and hosted (the journal is a local ledger) | `board_stop`, `?event=stop` |
+| `dispatch-hook.mjs`, UserPromptSubmit and PostToolUse | a dispatch queued in `~/.claude/founds-dispatch/outbox/<session>.jsonl` on the board's machine comes back as context, claimed once. Claude Code only, desktop only | `board_capture`, `board_tool` |
+
+Events per app:
+
+| App | After a tool (`board_tool` / `hook.sh tool`) | To-do progress | Stop journal | Dispatch |
+|---|---|---|---|---|
+| Claude Code | PostToolUse, `TodoWrite\|TaskCreate\|TaskUpdate`; and `Write\|Edit\|MultiEdit\|NotebookEdit` in `myboard-local` only | yes | Stop | prompt and tool |
+| Codex | PostToolUse, `apply_patch`, in `myboard-local` only | no: `update_plan` runs no PostToolUse | Stop | no: not a dispatch target |
+| Cursor | `afterFileEdit` | no: no to-do tool documented | `stop` | no |
+| Gemini CLI | `AfterTool`, `write_file\|replace\|write_todos` | yes | `AfterAgent` | no |
+| Hermes | `post_tool_call`, `write_file\|patch\|todo` | yes | none: Hermes has no stop hook | no |
+| Antigravity | none: installed with no hooks | no | no | no |
+
+The cloud plugins (`myboard`, Claude Code and Codex) carry no edit hook: their board is hosted, and a
+path on the agent's disk names nothing there, so a call after every edit would be a round trip of
+up to 5 s for nothing. Codex connected without its plugin is connected to a hosted board too, and
+gets the cloud plugin's two hooks. Cursor, Gemini and Hermes post their tool hooks to whichever
+board they are connected to; a hosted one answers `{}` at once.
+
+Every tool hook answers `{}` unless a dispatch is waiting, so it costs the agent one round trip.
+Measured in-process (`scripts/tests/agent-tool-hook-test.mjs`, 200 calls each): p95 0.3 ms for a
+record edit through `POST /api/mcp`, 0.3 ms through `/api/agents/hook`, 5.5 ms for a NEW record,
+whose last check runs `git ls-files`.
+
+`hook.sh` sends the app's whole payload, and a tool hook's carries the tool's input: a Gemini
+`write_file` of a file over about 256 KB is over `hook.sh`'s cap, is not sent, and gets no line.
 
 ### What the board must get right (for A7 and A8)
 
@@ -87,11 +124,33 @@ Stop adds `stop_hook_active`, `last_assistant_message`, `background_tasks` and `
 `board_capture` receives `{"prompt", "session_id", "cwd", "client": "claude-code"}`, and
 `board_stop` receives `{"session_id", "stop_hook_active", "client": "claude-code"}`.
 
+`board_tool` runs on PostToolUse, with a 5 s timeout; `myboard-local` has both matcher groups,
+the cloud `myboard` the to-do one alone:
+- `Write|Edit|MultiEdit|NotebookEdit`: `{"tool": "${tool_name}", "file_path": "${tool_input.file_path}",
+  "notebook_path": "${tool_input.notebook_path}", "session_id", "cwd", "client"}`;
+- `TodoWrite|TaskCreate|TaskUpdate`: `{"tool", "todos": "${tool_input.todos}", "task_id":
+  "${tool_input.taskId}", "created_id": "${tool_response.task.id}", "subject", "status",
+  "active_form", "session_id", "cwd", "client"}`.
+
+How 2.1.245 fills an `mcp_tool` input (Source, read from the binary, `nxs`): `${a.b.c}` walks the
+hook input by dots; an object or array becomes its JSON text, so `todos` arrives as a string; a
+missing or null value becomes `""`, so one input can name fields only some tools have. 2.1.245 has
+both TodoWrite and the tasks that replace it (TaskCreate, TaskUpdate; on unless
+`CLAUDE_CODE_ENABLE_TASKS` is false). TaskCreate's `tool_response` is `{"task": {"id", "subject"}}`.
+The board builds the session's whole list from the task calls and puts it on the request.
+
+Proven 2026-11-17 by sending exactly that filling of `plugins/myboard-local/hooks/hooks.json` to the
+real board's `/api/mcp` (`claude -p` cannot sign in under a sandbox HOME): Write → a `create` line
+`via {"id": "claude-code", "version": "2.1.245"}`, Edit → `edit`, Bash → no call, TaskCreate and
+TaskUpdate → the request's progress, a queued dispatch → the PostToolUse answer below, Stop → the
+journal entry.
+
 Answers:
 
 | Event | To add context | To continue the turn | Nothing |
 |---|---|---|---|
 | UserPromptSubmit | `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"…"},"systemMessage":"…"}` | | `{}` |
+| PostToolUse | `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"…"},"systemMessage":"…"}`, only for a dispatch | | `{}` |
 | Stop | | `{"decision":"block","reason":"…"}`, or `{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"…"}}` (Proven: it continues) | `{}` |
 
 Claude Code stops after 8 continuations in a row (`CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`). Docs.
@@ -159,7 +218,28 @@ is text; a missing field fails the hook. Source: `hooks/src/engine/mcp_runner.rs
 | SessionStart | `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `model`, `permission_mode`, `source` |
 
 `mcp_tool` also works on SessionStart in Codex (Proven), but the board has no tool for it, so the
-plugin uses only UserPromptSubmit and Stop.
+plugin uses UserPromptSubmit, PostToolUse and Stop.
+
+**PostToolUse** (Source, `core/src/tools/handlers/apply_patch.rs`, `hook_names.rs`): it runs after a
+tool succeeds. The file tool is `apply_patch`, with `tool_input` `{"command": "<the patch>"}` and the
+aliases `Write` and `Edit` for matchers. A matcher of names and `|` is an exact list
+(`hooks/src/events/common.rs`). `myboard-local`'s hook is `matcher: "apply_patch"`, input
+`{"tool": "${tool_name}", "patch": "${tool_input.command}", "session_id", "cwd", "client": "codex"}`,
+timeout 5; the board reads the files from the patch's `*** Add File:` / `*** Update File:` /
+`*** Move to:` lines, relative to `cwd`. Not covered: `update_plan`, which runs no PostToolUse; and a
+patch a model sends through `exec_command` (`apply_patch <<EOF` in a shell), which Codex intercepts
+and applies but reports as `Bash`, as every shell command is: hooking `Bash` would call the board
+after every command. A new hook needs trust again ("Hooks need review").
+
+Proven with 0.160.0 (the hook as `myboard-local` has it, in `$CODEX_HOME/hooks.json`;
+`codex exec -s workspace-write --dangerously-bypass-hook-trust`, a stub model
+that answers with an `apply_patch` custom tool call as `gpt-5.5`, and the real board's
+`handleMcpRequest` on a port), 2026-11-17: UserPromptSubmit → PostToolUse → Stop (blocked) → Stop.
+`board_tool` received `{"tool": "apply_patch", "patch": "*** Begin Patch\n*** Add File:
+board/bugs/0001-live.md…", "session_id", "cwd", "client": "codex"}`, answered `{}` in 8 ms, and the
+board's log gained `{"record": "bugs/livebug001", "kind": "create", "via": {"id": "codex", "version":
+"0.160.0"}, "src": "tool-hook"}`; the first Stop wrote the journal entry `1 file(s) changed:
+apply_patch×1.`
 
 **Answers** (Proven; parsing is strict, so no other keys are allowed):
 
@@ -167,6 +247,7 @@ plugin uses only UserPromptSubmit and Stop.
 |---|---|---|---|
 | UserPromptSubmit | `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":"…"},"systemMessage":"…"}`, which reaches the model as a developer message | | `{}` |
 | Stop | | `{"decision":"block","reason":"…"}`: `reason` becomes a new user message, `<hook_prompt hook_run_id="stop:…">…</hook_prompt>` | `{}` |
+| PostToolUse | `{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"…"}}` (`post-tool-use.command.output.schema.json`); the board sends Codex none, it is no dispatch target | | `{}` |
 
 On Stop, `{"systemMessage":"…"}` shows a warning to the person and does not continue the turn (a
 quiet-mode reminder). Codex has no continuation cap.
@@ -197,7 +278,7 @@ marketplaces only from git or a folder, so it cannot take the marketplace such a
 `install.sh` connects it without the plugin:
 - it appends `[mcp_servers.myboard]` (`url = "<origin>/api/mcp"`, and `board_write` approved) to
   `$CODEX_HOME/config.toml`, after a blank line;
-- it puts the plugin's two hooks in `$CODEX_HOME/hooks.json` and the skill in
+- it puts the cloud plugin's two hooks in `$CODEX_HOME/hooks.json` and the skill in
   `~/.agents/skills/myboard`;
 - uninstall takes out the table's lines, and the blank line it put before them, and nothing else:
   blank and comment lines between them stay. It does so only when the table holds exactly the
@@ -287,6 +368,7 @@ Every hook receives:
 |---|---|---|
 | `sessionStart` (`session-start`) | `session_id`, `is_background_agent`, `composer_mode` | `{"additional_context":"…"}` (and optionally `"env"`). Fire-and-forget, and the context is often dropped: staff confirmed a race, 2026-04-09, and it still happened on 3.14.7, 2026-08-03 |
 | `beforeSubmitPrompt` (`prompt`) | `prompt`, `attachments`; a 3.16.17 sample also had `session_id` and `composer_mode` | `{"continue": true}`, which `hook.sh` also prints when the board cannot answer. It **cannot add context** (staff, 2026-04-24) |
+| `afterFileEdit` (`tool`) | `file_path`, `edits` (`[{old_string, new_string}]`) | none read. Fires for a file the agent created as for one it changed, so the board may call it a create |
 | `stop` (`stop`) | `status` (`completed`, `aborted` or `error`), `loop_count` | `{"followup_message":"…"}`, sent as the next user message, or `{}`. At most 5 follow-ups per script (`loop_limit`). Treat `loop_count > 0` as `stop_hook_active` |
 
 Mapping (A8):
@@ -366,7 +448,19 @@ holds the current message):
 
 **Answer:** `{"context": "…"}`, appended to the user message of that turn. Proven: the model
 answered "DONE ZEBRA" to the stub's context. `{}` adds nothing. Hermes has no shell-hook event
-that continues a finished turn, so there is no stop hook.
+that continues a finished turn, so there is no stop hook, and no journal entry.
+
+**`post_tool_call`** (Docs, `hooks.md`; Source, `tools/todo_tool.py`, `tools/file_tools.py`): an
+observer, its answer ignored, with `tool_name`, `tool_input` (the call's arguments) and `extra`
+(`result` among the rest). MyBoard sets it with `matcher: "write_file|patch|todo"`:
+- `write_file` and `patch` in its replace mode name `path`; `patch` in its patch mode carries
+  `patch`, a `*** Begin Patch` text whose headers the board reads;
+- `todo` holds `todos` of `{id, content, status}`; with `merge: true` only the changed steps, so
+  the board takes the whole list from `extra.result` and ignores a merge without one.
+
+It is a second `(event, command)`, so Hermes asks to allow it once more. A `hooks.post_tool_call`
+list the person already has is left for them, as `pre_llm_call` is, and the installer prints the
+lines to add.
 
 Mapping (A8):
 
@@ -408,6 +502,7 @@ Every hook receives `session_id`, `transcript_path`, `cwd`, `hook_event_name` an
 |---|---|---|
 | `SessionStart` (`session-start`) | `source` (`startup`, `resume` or `clear`) | `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"…"}}`, the first turn of the history (interactive) or put before the prompt (non-interactive) |
 | `BeforeAgent` (`prompt`) | `prompt` | `{"hookSpecificOutput":{"hookEventName":"BeforeAgent","additionalContext":"…"}}`, added to the prompt for this turn only, inside `<hook_context>` |
+| `AfterTool` (`tool`), `matcher: "write_file\|replace\|write_todos"` | `tool_name`, `tool_input` (`file_path`; `todos` of `{description, status}`), `tool_response` | `{"hookSpecificOutput":{"hookEventName":"AfterTool","additionalContext":"…"}}`, appended to the tool's result; the board sends `{}` |
 | `AfterAgent` (`stop`) | `prompt`, `prompt_response`, `stop_hook_active` (boolean) | `{"decision":"block","reason":"…"}` retries the turn with `reason` as the new prompt; `{}` ends it |
 
 Gemini reads `additionalContext` whatever the `hookEventName` (Source, `types.ts`). `{"continue":

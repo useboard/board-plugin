@@ -55,8 +55,9 @@ says "Hooks need review" (or trust them in `/hooks`). Codex runs no hook until y
 `codex exec` never asks, so until then nothing is captured. MyBoard does not approve them for you.
 
 The plugin carries the skill, the `myboard` MCP server and two hooks: `UserPromptSubmit` calls
-`board_capture` and `Stop` calls `board_stop`, both `mcp_tool` calls to the plugin's server,
-which Codex names plainly `myboard`. The server approves `board_write`, which edits a record
+`board_capture` and `Stop` calls `board_stop`, both `mcp_tool` calls to the plugin's server, which
+Codex names plainly `myboard`. `myboard-local` adds a third: `PostToolUse` after `apply_patch`
+calls `board_tool`. The server approves `board_write`, which edits a record
 and moves its card (a status change), so Codex runs it without asking, and so can `codex exec`,
 which never asks and would refuse it. Codex still asks before `board_move`, which can also move
 a whole folder to the trash, and before the tools that reach outside the board.
@@ -105,9 +106,10 @@ setting off. To add only the cloud board's MCP server, without hooks, use one of
 `config.yaml` whole when it saves, dropping comments, so MyBoard edits it only through Hermes and
 keeps a safety copy first.
 
-Then **approve MyBoard's hook once**: start `hermes` in a terminal and answer **y** when it asks
-"Allow this hook to run?". Hermes asks once per hook, and `hermes -z`, cron and the gateway never
-ask, so until then nothing is captured. MyBoard does not approve it for you.
+Then **approve MyBoard's hooks once**: start `hermes` in a terminal and answer **y** when it asks
+"Allow this hook to run?", once for `pre_llm_call` and once for `post_tool_call`. Hermes asks once
+per hook, and `hermes -z`, cron and the gateway never ask, so until then nothing is captured.
+MyBoard does not approve them for you.
 
 ### Gemini CLI and Antigravity
 
@@ -227,10 +229,16 @@ hook 10 s.
 | `test/install-test.sh` | Tests for `hook.sh` and `install.sh`: a fake HOME, stub apps, a stub board. |
 | `ORIGIN` | The board origin, stamped into `plugins/myboard/`, `codex/myboard/`, `install.sh`, the skill and this README. |
 
-All four plugins carry the same two hooks, `mcp_tool` calls to the plugin's own server:
-`UserPromptSubmit` calls `board_capture`, and `Stop` calls `board_stop`. Claude Code names that
-server `plugin:<plugin>:myboard` and Codex plainly `myboard`. There is no `SessionStart` hook,
-because Claude Code refuses `mcp_tool` hooks on that event.
+All four plugins carry the same hooks, `mcp_tool` calls to the plugin's own server:
+`UserPromptSubmit` calls `board_capture`, `PostToolUse` calls `board_tool`, and `Stop` calls
+`board_stop`. `board_tool` runs after Claude Code's to-do tools (TodoWrite, TaskCreate,
+TaskUpdate), whose list becomes the progress of the request, and in the `-local` plugins after the
+edit tools too (Claude Code's Write, Edit, MultiEdit and NotebookEdit; Codex's apply_patch), so a
+record file written inside the Mac app's board gets its activity line. The cloud board is hosted
+and can do nothing with a local file, so the cloud plugins skip that call; Codex's cloud plugin,
+with no to-do hook to run, has no `PostToolUse` at all (`docs/clients.md`). Claude Code names that server
+`plugin:<plugin>:myboard` and Codex plainly `myboard`. There is no `SessionStart` hook, because
+Claude Code refuses `mcp_tool` hooks on that event.
 
 ## Develop
 

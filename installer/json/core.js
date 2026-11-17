@@ -5,6 +5,7 @@
    engine(args, io) returns the lines install.sh reads:
      merge   FILE OUT TEMPLATE   "changed RECORD" or "same RECORD"
      unmerge FILE OUT            "kept WHERE" lines, then "changed" or "same"
+     same    FILE OTHER          "same" when the two hold the same JSON, else "differ"
    or "error REASON". OUT ("-" for none) is written only on "changed"; install.sh renames it
    over FILE. The record so far and the NAME=VALUE pairs come from io.input(), which reads them
    from the environment (MYBOARD_JSON_RECORD, "-" for none, and MYBOARD_JSON_VAR_<NAME>), never
@@ -245,6 +246,7 @@ function unmerge(root, ops, kept) {
 function engine(args, io) {
   try {
     var mode = args[0], file = args[1], out = args[2], loaded = load(io, file), root = loaded.root;
+    if (mode === "same") return canon(root) === canon(load(io, out).root) ? "same" : "differ";
     if (!isObject(root)) throw new Refusal("its top level is " + kindOf(root) + ", not an object");
     var start = canon(root), record, lines = [], input = io.input();
     if (mode === "merge") {

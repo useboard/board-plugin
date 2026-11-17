@@ -4,9 +4,11 @@
 //   1. every JSON file parses (a file that does not is reported once)
 //   2. every marketplace entry's source directory holds a plugin.json with the entry's name
 //   3. each plugin's skills/ holds exactly the skills in shared/skills/, byte for byte (run build.mjs)
-//   4. each plugin's hooks are exactly UserPromptSubmit -> board_capture and Stop -> board_stop,
-//      both mcp_tool calls to plugin:<plugin name>:myboard. Never SessionStart: Claude Code
-//      refuses mcp_tool hooks there ("no MCP client context").
+//   4. each plugin's hooks are exactly UserPromptSubmit -> board_capture, Stop -> board_stop and
+//      PostToolUse -> board_tool, one per matcher in CLAUDE_TOOL_MATCHERS for that plugin (the
+//      cloud plugin's board is hosted and can do nothing with a local file, so it has the to-do
+//      matcher only), each with a timeout, all mcp_tool calls to plugin:<plugin name>:myboard.
+//      Never SessionStart: Claude Code refuses mcp_tool hooks there ("no MCP client context").
 //   5. .mcp.json declares the myboard server at <ORIGIN>/api/mcp (myboard), or at
 //      http://127.0.0.1:4137/api/mcp (myboard-local; not checked in a stamped copy, which has no .git),
 //      with the header X-MyBoard-Entrypoint: ${CLAUDE_CODE_ENTRYPOINT:-}
@@ -17,7 +19,8 @@
 //   8. `claude plugin validate` passes for each plugin and for the marketplace (60 s limit each)
 //   9. the Codex marketplace (.agents/plugins/marketplace.json) lists exactly codex/myboard and
 //      codex/myboard-local; each has a .codex-plugin/plugin.json of that name, the skill copies,
-//      and hooks that are exactly UserPromptSubmit -> board_capture and Stop -> board_stop,
+//      and hooks that are exactly UserPromptSubmit -> board_capture, Stop -> board_stop and, for
+//      myboard-local only, PostToolUse (apply_patch) -> board_tool,
 //      mcp_tool calls to the bare server name "myboard" (Codex does not use plugin:<p>:<s>) with
 //      client "codex" and a timeout; its .mcp.json points myboard at <ORIGIN>/api/mcp, or at
 //      http://127.0.0.1:4137/api/mcp with an http_headers_helper that is run here against a
@@ -41,7 +44,14 @@ import { renderInstaller } from './render-installer.mjs'
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SERVER = 'myboard'
 const LOCAL_URL = 'http://127.0.0.1:4137/api/mcp'
-const HOOKS = ['Stop -> board_stop', 'UserPromptSubmit -> board_capture']
+// The tools after which Claude Code calls board_tool (plans/0059 1.8): the edit tools, whose file
+// may be a record of the Mac app's board, and the to-do tools, whose list is a request's progress.
+// The cloud board is hosted: a path on the agent's disk names nothing there, so a call after every
+// edit would be a round trip for nothing (the A4 review), and the cloud plugin has the to-do one.
+const EDIT_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit'
+const TODO_MATCHER = 'TodoWrite|TaskCreate|TaskUpdate'
+const CLAUDE_TOOL_MATCHERS = { myboard: [TODO_MATCHER], 'myboard-local': [EDIT_MATCHER, TODO_MATCHER] }
+const hooksFor = (name) => [...(CLAUDE_TOOL_MATCHERS[name] ?? []).map(() => 'PostToolUse -> board_tool'), 'Stop -> board_stop', 'UserPromptSubmit -> board_capture'].sort()
 const NOT_SCANNED = new Set(['.git', 'node_modules', 'dist'])
 const isRepo = existsSync(join(repo, '.git'))
 
@@ -162,9 +172,18 @@ for (const plugin of plugins) {
         if (event === 'SessionStart') {
           problem(`${where} SessionStart -> ${hook.tool}: Claude Code refuses mcp_tool hooks on SessionStart ("no MCP client context")`)
         }
+        if (event === 'PostToolUse' && !(Number.isInteger(hook.timeout) && hook.timeout > 0 && hook.timeout <= 10)) {
+          problem(`${where} PostToolUse -> ${hook.tool}: needs a timeout of 1-10 s, it runs after every edit`)
+        }
       }
     }
+    const matchers = (config?.hooks?.PostToolUse ?? []).map((g) => g?.matcher).sort()
+    const wantMatchers = [...(CLAUDE_TOOL_MATCHERS[manifest.name] ?? [])].sort()
+    if (matchers.join('\n') !== wantMatchers.join('\n')) {
+      problem(`${where} PostToolUse matchers are [${matchers.join(', ')}], must be [${wantMatchers.join(', ')}]`)
+    }
   }
+  const HOOKS = hooksFor(manifest.name)
   if (seen.sort().join() !== HOOKS.join()) problem(`${rel(dir)}: hooks are [${seen.join(', ')}], must be exactly [${HOOKS.join(', ')}]`)
   if (problems.length === at) ok(`${rel(dir)}: hooks are exactly ${HOOKS.join(', ')}, on ${server}`)
 
@@ -229,8 +248,13 @@ const codexDir = join(repo, 'codex')
 const CODEX_PLUGINS = ['myboard', 'myboard-local']
 const CODEX_HOOKS = {
   UserPromptSubmit: { tool: 'board_capture', input: { prompt: '${prompt}', session_id: '${session_id}', cwd: '${cwd}', client: 'codex' } },
+  // Codex runs PostToolUse after apply_patch, its one file-writing tool, and not after update_plan:
+  // myboard-local only, since the cloud board can do nothing with a local file (CODEX_LOCAL_ONLY).
+  PostToolUse: { tool: 'board_tool', matcher: 'apply_patch', input: { tool: '${tool_name}', patch: '${tool_input.command}', session_id: '${session_id}', cwd: '${cwd}', client: 'codex' } },
   Stop: { tool: 'board_stop', input: { session_id: '${session_id}', stop_hook_active: '${stop_hook_active}', client: 'codex' } },
 }
+const CODEX_LOCAL_ONLY = new Set(['PostToolUse'])
+const codexHooksFor = (name) => Object.fromEntries(Object.entries(CODEX_HOOKS).filter(([event]) => name === 'myboard-local' || !CODEX_LOCAL_ONLY.has(event)))
 const codexMarketPath = join(repo, '.agents', 'plugins', 'marketplace.json')
 const codexMarket = existsSync(codexMarketPath) ? readJson(codexMarketPath) : undefined
 if (!codexMarket) problem(`${rel(codexMarketPath)} is missing; Codex would read .claude-plugin/marketplace.json and install the Claude plugins`)
@@ -266,11 +290,14 @@ for (const name of CODEX_PLUGINS) {
   }
   const hooks = typeof manifest.hooks === 'string' && existsSync(join(dir, manifest.hooks)) ? readJson(join(dir, manifest.hooks)) : undefined
   const events = Object.keys(hooks?.hooks ?? {}).sort()
-  if (events.join() !== Object.keys(CODEX_HOOKS).sort().join()) problem(`${rel(dir)}: hook events are [${events.join(', ')}], must be [${Object.keys(CODEX_HOOKS).sort().join(', ')}]`)
-  for (const [event, spec] of Object.entries(CODEX_HOOKS)) {
+  const wantHooks = codexHooksFor(name)
+  if (events.join() !== Object.keys(wantHooks).sort().join()) problem(`${rel(dir)}: hook events are [${events.join(', ')}], must be [${Object.keys(wantHooks).sort().join(', ')}]`)
+  for (const [event, spec] of Object.entries(wantHooks)) {
     const handlers = (hooks?.hooks?.[event] ?? []).flatMap((g) => g?.hooks ?? [])
     const h = handlers[0]
+    const matcher = hooks?.hooks?.[event]?.[0]?.matcher
     if (handlers.length !== 1) problem(`${rel(dir)} ${event}: ${handlers.length} handlers, must be 1`)
+    else if (matcher !== spec.matcher) problem(`${rel(dir)} ${event}: matcher is ${JSON.stringify(matcher)}, must be ${JSON.stringify(spec.matcher)}`)
     else if (h.type !== 'mcp_tool' || h.server !== SERVER || h.tool !== spec.tool) {
       problem(`${rel(dir)} ${event}: must be mcp_tool ${SERVER} ${spec.tool}, is ${h.type} ${h.server} ${h.tool}`)
     } else if (JSON.stringify(h.input) !== JSON.stringify(spec.input)) problem(`${rel(dir)} ${event}: input is ${JSON.stringify(h.input)}, must be ${JSON.stringify(spec.input)}`)
@@ -302,7 +329,7 @@ for (const name of CODEX_PLUGINS) {
     else if (none.status !== 0 || none.stdout !== '{}' || none.stderr !== '') problem(`${rel(dir)}/.mcp.json: with no credentials file, http_headers_helper must print {} and nothing on stderr (Codex logs it on every request); it printed ${JSON.stringify(none.stdout)}, stderr ${JSON.stringify(none.stderr)}`)
   }
   if (existsSync(join(dir, 'bin'))) problem(`${rel(dir)}/bin exists`)
-  if (problems.length === at) ok(`${rel(dir)}: ${name}, hooks ${Object.keys(CODEX_HOOKS).join(' and ')} on ${SERVER}, server at ${server.url}`)
+  if (problems.length === at) ok(`${rel(dir)}: ${name}, hooks ${Object.keys(wantHooks).join(' and ')} on ${SERVER}, server at ${server.url}`)
 }
 
 // 10. Cursor's install links (build.mjs writes them from ORIGIN) and the per-app context files

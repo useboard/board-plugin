@@ -1,5 +1,5 @@
 {
-  "description": "MyBoard: UserPromptSubmit captures the request in the folder's project; Stop reminds about requests still open.",
+  "description": "MyBoard: UserPromptSubmit captures the request in the folder's project; Stop reminds about requests still open and writes the turn's journal entry.",
   "hooks": {
     "UserPromptSubmit": [
       {
