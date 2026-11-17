@@ -1261,6 +1261,10 @@ FAILED=0
 JSON_BACKEND=
 SAFETY=-
 PENDING=
+ACT_KIND=
+ACT_TARGET=
+ACT_STARTED=0
+ACT_PREV=
 RESTORE_FROM=
 RESTORE_TO=
 TTY_OPEN=0
@@ -1295,6 +1299,45 @@ act() {
 	"$@" < /dev/null
 }
 
+# act_recorded APP KIND TARGET SAFETY DATA -- DESCRIPTION CMD...: act, for a command that changes an
+# app (Claude Code, Codex, Hermes), with what it does recorded BEFORE it runs. A shell runs its
+# trap for TERM or INT only once the command has ended, and by then the command may well have
+# done its work, so recording it afterwards could leave it done and on no record, beyond the
+# reach of --uninstall. When the command fails, or the interrupt comes before it started
+# (on_signal), the record goes back to what it was: the line it replaced, or none. A line whose
+# command never finished is for --uninstall to find undone, which it takes as done (undo_line).
+act_recorded() {
+	ar_app=$1 ar_kind=$2 ar_target=$3 ar_safety=$4 ar_data=$5
+	shift 6
+	[ "$DRY_RUN" = 0 ] || {
+		act "$@"
+		return
+	}
+	ACT_PREV=
+	if [ -n "$(record_get "$ar_kind" "$ar_target" 2)" ]; then
+		ACT_PREV=$(record_get "$ar_kind" "$ar_target" 1)$TAB$(record_get "$ar_kind" "$ar_target" 4)$TAB$(record_get "$ar_kind" "$ar_target" 5)
+	fi
+	record "$ar_app" "$ar_kind" "$ar_target" "$ar_safety" "$ar_data" || return 1
+	ACT_KIND=$ar_kind ACT_TARGET=$ar_target ACT_STARTED=0
+	say "  + $1"
+	shift
+	ACT_STARTED=1
+	"$@" < /dev/null
+	ar_status=$?
+	[ "$ar_status" -eq 0 ] || act_unrecord
+	ACT_KIND= ACT_TARGET=
+	return "$ar_status"
+}
+
+# act_unrecord: put the record line act_recorded wrote for ACT_KIND and ACT_TARGET back as it was
+act_unrecord() {
+	if [ -n "$ACT_PREV" ]; then
+		record "${ACT_PREV%%"$TAB"*}" "$ACT_KIND" "$ACT_TARGET" "$(printf '%s' "$ACT_PREV" | cut -f 2)" "${ACT_PREV##*"$TAB"}"
+	else
+		record_drop "$ACT_KIND" "$ACT_TARGET"
+	fi
+}
+
 row() { ROWS=$ROWS$1'|'$2'|'$3'|'$4$NL; }
 next_step() { NEXT=$NEXT$1$NL; }
 
@@ -1307,6 +1350,7 @@ pending_done() {
 }
 on_signal() {
 	[ -z "$ECHO_OFF" ] || stty echo <&4 2> /dev/null
+	[ -z "$ACT_KIND" ] || [ "$ACT_STARTED" = 1 ] || act_unrecord
 	if [ -n "$RESTORE_TO" ]; then
 		if [ -n "$RESTORE_FROM" ]; then mv -f "$RESTORE_FROM" "$RESTORE_TO"; else rm -f "$RESTORE_TO"; fi
 	fi
@@ -1314,7 +1358,7 @@ on_signal() {
 		[ -z "$op_path" ] || rm -f "$op_path"
 	done
 	rm -f "$MANIFEST.tmp"
-	printf '\nmyboard: interrupted; nothing half-done was kept\n' >&2
+	printf '\nmyboard: interrupted; run it again to finish, or with --uninstall to take back what it recorded\n' >&2
 	exit 130
 }
 
@@ -1860,9 +1904,8 @@ install_claude_code() {
 	cc_market=$(claude_cli plugin marketplace list --json 2> /dev/null | json_rows '' name source repo path url |
 		N=$MARKETPLACE_NAME awk -F "$TAB" '$1 == ENVIRON["N"] { print; exit }')
 	if [ -z "$cc_market" ]; then
-		if act "claude plugin marketplace add $cc_source --scope user" claude_cli plugin marketplace add "$cc_source" --scope user; then
-			record claude-code claude-marketplace "$MARKETPLACE_NAME"
-		else
+		if ! act_recorded claude-code claude-marketplace "$MARKETPLACE_NAME" - - -- \
+			"claude plugin marketplace add $cc_source --scope user" claude_cli plugin marketplace add "$cc_source" --scope user; then
 			row claude-code yes "plugin $cc_id" "failed to add the marketplace"
 			return 1
 		fi
@@ -1878,22 +1921,31 @@ install_claude_code() {
 	cc_plugins=$(claude_cli plugin list --json 2> /dev/null | json_rows '' id scope enabled)
 	cc_state=$(printf '%s\n' "$cc_plugins" | ID=$cc_id awk -F "$TAB" '$1 == ENVIRON["ID"] && $2 == "user" { print ($3 == "false" ? "disabled" : "enabled"); exit }')
 	case $cc_state in
-		enabled) cc_result="already installed" ;;
+		enabled)
+			cc_result="already installed"
+			# From the marketplace MyBoard added, yet on no record: most likely put there by a run
+			# of an installer from before act_recorded that was interrupted, so it goes on record,
+			# for --uninstall to take back with the marketplace.
+			if [ -z "$(record_get claude-plugin "$cc_id" 2)$(record_get claude-enabled "$cc_id" 2)" ] &&
+				[ -n "$(record_get claude-marketplace "$MARKETPLACE_NAME" 2)" ]; then
+				record claude-code claude-plugin "$cc_id" && say "  put $cc_id on record: it came from the marketplace MyBoard added"
+			fi
+			;;
 		disabled)
-			act "claude plugin enable $cc_id --scope user" claude_cli plugin enable "$cc_id" --scope user || {
+			act_recorded claude-code claude-enabled "$cc_id" - - -- \
+				"claude plugin enable $cc_id --scope user" claude_cli plugin enable "$cc_id" --scope user || {
 				row claude-code yes "plugin $cc_id" "failed to enable"
 				return 1
 			}
-			record claude-code claude-enabled "$cc_id"
 			cc_result="enabled: it was installed but disabled"
 			[ "$DRY_RUN" = 0 ] || cc_result="would enable: it is disabled"
 			;;
 		*)
-			act "claude plugin install $cc_id --scope user" claude_cli plugin install "$cc_id" --scope user || {
+			act_recorded claude-code claude-plugin "$cc_id" - - -- \
+				"claude plugin install $cc_id --scope user" claude_cli plugin install "$cc_id" --scope user || {
 				row claude-code yes "plugin $cc_id" "failed to install"
 				return 1
 			}
-			record claude-code claude-plugin "$cc_id"
 			cc_result=installed
 			[ "$DRY_RUN" = 0 ] || cc_result="would install"
 			;;
@@ -2033,12 +2085,11 @@ install_codex() {
 		return 1
 	fi
 	if [ -z "$cx_market" ]; then
-		if act "codex plugin marketplace add $cx_source" codex_cli plugin marketplace add "$cx_source"; then
-			record codex codex-marketplace "$MARKETPLACE_NAME"
-		else
+		act_recorded codex codex-marketplace "$MARKETPLACE_NAME" - - -- \
+			"codex plugin marketplace add $cx_source" codex_cli plugin marketplace add "$cx_source" || {
 			row codex yes "plugin $cx_id" "failed to add the marketplace"
 			return 1
-		fi
+		}
 	elif [ "$(printf '%s' "$cx_market" | cut -f 2)" = git ]; then
 		# A local marketplace is read where it is; only a Git one has a snapshot to refresh.
 		act "codex plugin marketplace upgrade $MARKETPLACE_NAME" codex_cli plugin marketplace upgrade "$MARKETPLACE_NAME" ||
@@ -2047,7 +2098,13 @@ install_codex() {
 	cx_plugins=$(codex_cli plugin list --json 2> /dev/null | json_rows installed pluginId enabled)
 	cx_state=$(printf '%s\n' "$cx_plugins" | ID=$cx_id awk -F "$TAB" '$1 == ENVIRON["ID"] { print ($2 == "false" ? "off" : "on"); exit }')
 	case $cx_state in
-		on) cx_result="already installed" ;;
+		on)
+			cx_result="already installed"
+			# As for Claude Code: from the marketplace MyBoard added, and on no record.
+			if [ -z "$(record_get codex-plugin "$cx_id" 2)" ] && [ -n "$(record_get codex-marketplace "$MARKETPLACE_NAME" 2)" ]; then
+				record codex codex-plugin "$cx_id" && say "  put $cx_id on record: it came from the marketplace MyBoard added"
+			fi
+			;;
 		off)
 			# Turning it back on (codex plugin add does) could not be undone: Codex has no
 			# disable command. The person turned it off, so it stays off.
@@ -2055,11 +2112,10 @@ install_codex() {
 			next_step "Codex has $cx_id turned off; to turn it on: codex plugin add $cx_id"
 			;;
 		*)
-			act "codex plugin add $cx_id" codex_cli plugin add "$cx_id" || {
+			act_recorded codex codex-plugin "$cx_id" - - -- "codex plugin add $cx_id" codex_cli plugin add "$cx_id" || {
 				row codex yes "plugin $cx_id" "failed to install"
 				return 1
 			}
-			record codex codex-plugin "$cx_id"
 			cx_result=installed
 			[ "$DRY_RUN" = 0 ] || cx_result="would install"
 			;;
@@ -2598,11 +2654,11 @@ install_hermes() {
 		hm_result="already connected"
 	else
 		hermes_safety "$hm_config" || return 1
-		act "hermes config set mcp_servers.myboard (url $hm_url)" hermes_quiet config set mcp_servers.myboard "$hm_server" || {
+		act_recorded hermes hermes-mcp "$hm_config" "$SAFETY" "$hm_url" -- \
+			"hermes config set mcp_servers.myboard (url $hm_url)" hermes_quiet config set mcp_servers.myboard "$hm_server" || {
 			row hermes yes "$hm_action" "failed to add the MCP server"
 			return 1
 		}
-		record hermes hermes-mcp "$hm_config" "$SAFETY" "$hm_url"
 	fi
 	hm_list=$(hermes_get hooks.pre_llm_call)
 	hm_rows=$(printf '%s' "$hm_list" | json_rows '' command)
@@ -2610,11 +2666,11 @@ install_hermes() {
 		say "  Hermes already runs MyBoard's hook"
 	elif case $hm_list in '' | '[]' | null) true ;; *) false ;; esac; then
 		hermes_safety "$hm_config" || return 1
-		act "hermes config set hooks.pre_llm_call ($hm_cmd)" hermes_quiet config set hooks.pre_llm_call "[{\"command\": $hm_qcmd, \"timeout\": 10}]" || {
+		act_recorded hermes hermes-hook "$hm_config" "$SAFETY" "$hm_cmd" -- \
+			"hermes config set hooks.pre_llm_call ($hm_cmd)" hermes_quiet config set hooks.pre_llm_call "[{\"command\": $hm_qcmd, \"timeout\": 10}]" || {
 			row hermes yes "$hm_action" "failed to add the hook"
 			return 1
 		}
-		record hermes hermes-hook "$hm_config" "$SAFETY" "$hm_cmd"
 	else
 		hm_status=1
 		hm_result="connected; add the hook by hand"
@@ -3190,13 +3246,57 @@ undo_newfile() { # TARGET: a file MyBoard created; removed once nothing is left 
 	esac
 }
 
+# app_has APP WHAT ID: has Claude Code (APP claude) or Codex (codex) the plugin ID installed (WHAT
+# plugin; for Claude Code at user scope), on (on, Claude Code only), or the marketplace ID
+# (marketplace)? 0 yes, 1 no, 2 when the app could not say.
+app_has() {
+	case $1:$2 in
+		claude:plugin | claude:on)
+			ah_json=$(claude_cli plugin list --json 2> /dev/null) || return 2
+			printf '%s' "$ah_json" | json_rows '' id scope enabled |
+				ID=$3 W=$2 awk -F "$TAB" '$1 == ENVIRON["ID"] && $2 == "user" && (ENVIRON["W"] == "plugin" || $3 != "false") { found = 1 } END { exit !found }'
+			;;
+		claude:marketplace)
+			ah_json=$(claude_cli plugin marketplace list --json 2> /dev/null) || return 2
+			printf '%s' "$ah_json" | json_rows '' name | N=$3 awk -F "$TAB" '$1 == ENVIRON["N"] { found = 1 } END { exit !found }'
+			;;
+		codex:plugin)
+			ah_json=$(codex_cli plugin list --json 2> /dev/null) || return 2
+			printf '%s' "$ah_json" | json_rows installed pluginId | ID=$3 awk -F "$TAB" '$1 == ENVIRON["ID"] { found = 1 } END { exit !found }'
+			;;
+		codex:marketplace)
+			ah_json=$(codex_cli plugin marketplace list --json 2> /dev/null) || return 2
+			printf '%s' "$ah_json" | json_rows marketplaces name | N=$3 awk -F "$TAB" '$1 == ENVIRON["N"] { found = 1 } END { exit !found }'
+			;;
+		*) return 2 ;;
+	esac
+}
+
+# undo_app APP WHAT ID DESCRIPTION CMD...: act, unless the app says WHAT ID (app_has) is not there.
+# Then the command that put it on record never finished (act_recorded), or it was undone since,
+# and there is nothing to take back: a no-op, not an error.
+undo_app() {
+	ua_app=$1 ua_what=$2 ua_id=$3
+	shift 3
+	app_has "$ua_app" "$ua_what" "$ua_id"
+	if [ $? -eq 1 ]; then
+		case $ua_what in
+			plugin) say "  $ua_id was not installed, so there is nothing to take back" ;;
+			on) say "  $ua_id is not on, so there is nothing to take back" ;;
+			marketplace) say "  the $ua_id marketplace was not there, so there is nothing to take back" ;;
+		esac
+		return 0
+	fi
+	act "$@"
+}
+
 undo_line() { # APP KIND TARGET SAFETY DATA: take back one recorded line; 1 keeps it on record
 	case $2 in
-		claude-plugin) need_claude "$3" && act "claude plugin uninstall $3 --scope user" claude_cli plugin uninstall "$3" --scope user ;;
-		claude-enabled) need_claude "$3" && act "claude plugin disable $3 --scope user" claude_cli plugin disable "$3" --scope user ;;
-		claude-marketplace) need_claude "$3" && act "claude plugin marketplace remove $3 --scope user" claude_cli plugin marketplace remove "$3" --scope user ;;
-		codex-plugin) need_codex "$3" && act "codex plugin remove $3" codex_cli plugin remove "$3" ;;
-		codex-marketplace) need_codex "$3" && act "codex plugin marketplace remove $3" codex_cli plugin marketplace remove "$3" ;;
+		claude-plugin) need_claude "$3" && undo_app claude plugin "$3" "claude plugin uninstall $3 --scope user" claude_cli plugin uninstall "$3" --scope user ;;
+		claude-enabled) need_claude "$3" && undo_app claude on "$3" "claude plugin disable $3 --scope user" claude_cli plugin disable "$3" --scope user ;;
+		claude-marketplace) need_claude "$3" && undo_app claude marketplace "$3" "claude plugin marketplace remove $3 --scope user" claude_cli plugin marketplace remove "$3" --scope user ;;
+		codex-plugin) need_codex "$3" && undo_app codex plugin "$3" "codex plugin remove $3" codex_cli plugin remove "$3" ;;
+		codex-marketplace) need_codex "$3" && undo_app codex marketplace "$3" "codex plugin marketplace remove $3" codex_cli plugin marketplace remove "$3" ;;
 		codex-mcp) undo_codex_mcp "$3" "$4" "$5" ;;
 		hermes-mcp) undo_hermes_mcp "$3" "$4" "$5" ;;
 		hermes-hook) undo_hermes_hook "$3" "$4" "$5" ;;

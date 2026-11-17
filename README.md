@@ -191,6 +191,11 @@ What it adds is recorded in `~/.myboard/installed`, and `--uninstall` takes back
   `hermes config unset`, unless you changed them since;
 - a file it wrote whole is deleted if unchanged, else kept aside as `<file>.<time>.yours`.
 
+A command it runs in Claude Code, Codex or Hermes is recorded before it runs, so one that an
+interrupt (Ctrl-C) let finish is still taken back; one that never finished, `--uninstall` finds
+not there and passes over. A run again records a plugin that came from the marketplace it added
+but is on no record, as an interrupted run of an earlier installer leaves it.
+
 Before its first edit of a file you had, it keeps a safety copy, `<file>.<time>.bak`. It never
 restores one by itself and never deletes one: they are yours to restore or remove. A file it
 cannot rewrite without losing something (comments, duplicate keys, numbers that would be

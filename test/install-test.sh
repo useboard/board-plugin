@@ -326,6 +326,11 @@ cat > "$STUBS/claude" <<'EOF'
 #   plugins       lines: id TAB scope TAB enabled
 #   marketplaces  lines: name TAB source TAB repo-or-path
 printf 'claude %s\n' "$*" >> "$STUB_LOG"
+# With $STUB_STATE/slow holding the start of a command line, that command takes 3 s, after
+# writing $STUB_STATE/slow-started: time to interrupt the installer while it runs.
+if [ -f "$STUB_STATE/slow" ]; then
+  case "$*" in "$(cat "$STUB_STATE/slow")"*) mkdir -p "$STUB_STATE"; : > "$STUB_STATE/slow-started"; sleep 3 ;; esac
+fi
 S=$STUB_STATE
 T=$(printf '\t')
 mkdir -p "$S"
@@ -380,6 +385,11 @@ cat > "$STUBS/codex" <<'EOF'
 #   codex-markets   lines: name TAB sourceType TAB source
 #   codex-plugins   lines: pluginId TAB enabled
 printf 'codex %s\n' "$*" >> "$STUB_LOG"
+# With $STUB_STATE/slow holding the start of a command line, that command takes 3 s, after
+# writing $STUB_STATE/slow-started: time to interrupt the installer while it runs.
+if [ -f "$STUB_STATE/slow" ]; then
+  case "$*" in "$(cat "$STUB_STATE/slow")"*) mkdir -p "$STUB_STATE"; : > "$STUB_STATE/slow-started"; sleep 3 ;; esac
+fi
 S=$STUB_STATE
 T=$(printf '\t')
 mkdir -p "$S"
@@ -457,6 +467,13 @@ NODE_BIN=$(command -v node)
 const fs = require('fs')
 const args = process.argv.slice(2)
 fs.appendFileSync(process.env.STUB_LOG, `hermes ${args.join(' ')}\n`)
+// The same $STUB_STATE/slow as the shell stubs: that command takes 3 s.
+const slowFile = `${process.env.STUB_STATE}/slow`
+if (fs.existsSync(slowFile) && args.join(' ').startsWith(fs.readFileSync(slowFile, 'utf8').replace(/\n$/, ''))) {
+  fs.mkdirSync(process.env.STUB_STATE, { recursive: true })
+  fs.writeFileSync(`${process.env.STUB_STATE}/slow-started`, '')
+  require('child_process').execSync('sleep 3')
+}
 const home = process.env.HERMES_HOME || `${process.env.HOME}/.hermes`
 const state = `${process.env.STUB_STATE}/hermes-config.json`
 fs.mkdirSync(process.env.STUB_STATE, { recursive: true })
@@ -511,6 +528,25 @@ inst() {
   printf '%s\n' "$OUT" >> "$SEEN.install"
 }
 seed() { mkdir -p "$RUN/stub-$1"; printf '%s\n' "$3" >> "$RUN/stub-$1/$2"; }
+# inst_term NAME SLOW ARGS...: inst, with the stub command that starts with SLOW taking 3 s and a
+# TERM sent to the installer while it runs
+inst_term() {
+  itname=$1
+  printf '%s' "$2" > "$RUN/stub-$itname/slow" 2>/dev/null || { mkdir -p "$RUN/stub-$itname"; printf '%s' "$2" > "$RUN/stub-$itname/slow"; }
+  shift 2
+  mkdir -p "$RUN/homes/$itname"
+  env -i PATH="${IPATH:-$STUBS:/usr/bin:/bin:/usr/sbin:/sbin}" HOME="$RUN/homes/$itname" \
+    STUB_LOG="$RUN/stub-$itname.log" STUB_STATE="$RUN/stub-$itname" "$ISH" "${IINSTALL:-$INSTALL}" "$@" > "$RUN/i.out" 2>&1 &
+  itpid=$!
+  itwait=0
+  while [ ! -e "$RUN/stub-$itname/slow-started" ] && [ "$itwait" -lt 100 ]; do sleep 0.1; itwait=$((itwait + 1)); done
+  kill -TERM "$itpid"
+  wait "$itpid"
+  CODE=$?
+  OUT=$(cat "$RUN/i.out")
+  printf '%s\n' "$OUT" >> "$SEEN.install"
+  rm -f "$RUN/stub-$itname/slow" "$RUN/stub-$itname/slow-started"
+}
 snapshot() { (cd "$1" && find . -print | sort | while IFS= read -r f; do [ -f "$f" ] && cksum < "$f"; echo "$f"; done); }
 TTY_ANSWER=
 IHOME=
@@ -1306,6 +1342,74 @@ check "an http board for apps with no plugin (--only cursor,hermes): installs" \
   jtrue "$RUN/homes/http-hooks/.cursor/mcp.json" "d.mcpServers.myboard.url === 'http://board.lan:8080/api/mcp'"
 
 check "the token never appeared in the installer's output" sh -c '! grep -q "$1" "$2"' sh "$TOKEN" "$SEEN.install"
+
+# ------------------------------------------------------- an interrupt while an app's command runs
+section "install.sh: TERM while an app's own command runs (run with $ISH)"
+# The shell runs its trap only once the command has ended, and the command may well finish, so
+# what it does is recorded before it runs (A1b): uninstall then takes it back.
+inst_term cc-term "plugin install" --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code
+check "Claude Code: TERM during plugin install: exit 130, the plugin installed and on record" \
+  sh -c '[ "$1" = 130 ] && grep -q "^myboard@myboard" "$2/plugins" && grep -q "claude-plugin.myboard@myboard" "$3"' \
+  sh "$CODE" "$RUN/stub-cc-term" "$RUN/homes/cc-term/.myboard/installed"
+inst cc-term --yes --uninstall
+check "... so uninstall leaves no plugin and no marketplace" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -s "$2/plugins" ] && [ ! -s "$2/marketplaces" ]' sh "$CODE" "$RUN/stub-cc-term"
+
+inst_term cc-term2 "plugin install" --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code
+inst cc-term2 --yes --marketplace "$REPO" --only claude-code
+check "... a run again after the interrupt finds it installed, and it stays on record" \
+  sh -c '[ "$1" -eq 0 ] && printf "%s" "$2" | grep -q "already installed" && grep -q "claude-plugin.myboard@myboard" "$3"' \
+  sh "$CODE" "$OUT" "$RUN/homes/cc-term2/.myboard/installed"
+
+inst_term cc-term3 "plugin marketplace add" --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code
+check "TERM during marketplace add: the marketplace is on record, and the plugin, never started, is not" \
+  sh -c '[ "$1" = 130 ] && grep -q "claude-marketplace.myboard" "$2" && ! grep -q "claude-plugin" "$2" && [ ! -s "$3/plugins" ]' \
+  sh "$CODE" "$RUN/homes/cc-term3/.myboard/installed" "$RUN/stub-cc-term3"
+inst cc-term3 --yes --uninstall
+check "... and uninstall removes the marketplace" sh -c '[ "$1" -eq 0 ] && [ ! -s "$2/marketplaces" ]' sh "$CODE" "$RUN/stub-cc-term3"
+
+inst_term cx-term "plugin add" --yes --token "$TOKEN" --marketplace "$REPO" --only codex
+check "Codex: TERM during plugin add: exit 130, the plugin added and on record" \
+  sh -c '[ "$1" = 130 ] && grep -q "^myboard@myboard" "$2/codex-plugins" && grep -q "codex-plugin.myboard@myboard" "$3"' \
+  sh "$CODE" "$RUN/stub-cx-term" "$RUN/homes/cx-term/.myboard/installed"
+inst cx-term --yes --uninstall
+check "... so uninstall leaves no plugin, so no hooks, and no marketplace" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -s "$2/codex-plugins" ] && [ ! -s "$2/codex-markets" ]' sh "$CODE" "$RUN/stub-cx-term"
+
+mkdir -p "$RUN/homes/hm-term/.hermes"
+inst_term hm-term "config set mcp_servers.myboard" --yes --token "$TOKEN" --only hermes
+check "Hermes: TERM during config set mcp_servers.myboard: exit 130, the server set and on record" \
+  sh -c '[ "$1" = 130 ] && [ "$2" = yes ] && grep -q "hermes-mcp" "$3"' \
+  sh "$CODE" "$(jtrue "$RUN/stub-hm-term/hermes-config.json" "d.mcp_servers && d.mcp_servers.myboard" && echo yes)" "$RUN/homes/hm-term/.myboard/installed"
+inst hm-term --yes --uninstall
+check "... so uninstall leaves no server and no hook" \
+  sh -c '[ "$1" -eq 0 ] && [ "$2" = yes ]' sh "$CODE" "$(jtrue "$RUN/stub-hm-term/hermes-config.json" "!d.mcp_servers && !d.hooks" && echo yes)"
+
+# A record whose command never finished is taken back as a no-op, not an error.
+inst cc-gone --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code,codex
+: > "$RUN/stub-cc-gone/plugins"
+: > "$RUN/stub-cc-gone/codex-plugins"
+inst cc-gone --yes --uninstall
+check "uninstall: a plugin on record that is not installed is a no-op, and says so" \
+  sh -c '[ "$1" -eq 0 ] && ! grep -q "plugin uninstall\|codex plugin remove" "$2" && printf "%s" "$3" | grep -q "was not installed"' \
+  sh "$CODE" "$RUN/stub-cc-gone.log" "$OUT"
+
+# Installed by an installer from before A1b that was interrupted: the plugin is there, from the
+# marketplace MyBoard added (on record), but the plugin is not on record. A run again records it.
+inst cc-old --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code,codex
+awk -F "$TAB" '$2 != "claude-plugin" && $2 != "codex-plugin"' "$RUN/homes/cc-old/.myboard/installed" > "$RUN/cc-old.t" && mv "$RUN/cc-old.t" "$RUN/homes/cc-old/.myboard/installed"
+inst cc-old --yes --marketplace "$REPO" --only claude-code,codex
+check "a plugin installed but not on record, from the marketplace MyBoard added: a run again records it" \
+  sh -c '[ "$1" -eq 0 ] && grep -q "claude-plugin.myboard@myboard" "$2" && grep -q "codex-plugin.myboard@myboard" "$2"' sh "$CODE" "$RUN/homes/cc-old/.myboard/installed"
+inst cc-old --yes --uninstall
+check "... and uninstall then removes it" sh -c '[ "$1" -eq 0 ] && [ ! -s "$2/plugins" ] && [ ! -s "$2/codex-plugins" ]' sh "$CODE" "$RUN/stub-cc-old"
+
+seed cc-theirs marketplaces "myboard${TAB}directory${TAB}$REPO"
+seed cc-theirs plugins "myboard@myboard${TAB}user${TAB}true"
+inst cc-theirs --yes --token "$TOKEN" --marketplace "$REPO" --only claude-code
+inst cc-theirs --yes --uninstall
+check "... but one the person installed from a marketplace they added stays theirs: uninstall leaves both" \
+  sh -c 'grep -q "^myboard@myboard" "$1/plugins" && grep -q "^myboard" "$1/marketplaces" && ! grep -q "plugin uninstall" "$2"' sh "$RUN/stub-cc-theirs" "$RUN/stub-cc-theirs.log"
 
 # ------------------------------------------------------------------------ install.sh helpers
 section "install.sh helpers"
