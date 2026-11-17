@@ -30,8 +30,9 @@ gives the board 2 s to connect and 5 s in all to answer, or 9 s for Hermes.
 
 ### After a tool, and at the end of a turn (`plans/0059` 1.8)
 
-This Mac ran four CompanyOS project hooks the plugin did not carry. Each is now the board's work,
-reached by the plugin's hooks, so every install gets it:
+Four hooks once lived in the board's own repository, outside the plugin, so only that one
+repository had them. Each is now the board's work, reached by the plugin's hooks, so every install
+gets it:
 
 | Was (`board/scripts/`) | Now | Where |
 |---|---|---|
@@ -91,7 +92,8 @@ whose last check runs `git ls-files`.
 4. **Gemini re-runs BeforeAgent on every AfterAgent retry, with the retry reason as `prompt`.**
    Do not capture the board's own reminder as a request.
 5. **`cwd` is the real path.** Codex and Hermes resolve symbolic links: a repo opened as
-   `/Users/x/data/repo` arrives as `/Volumes/Disk/data/repo`. Proven for both.
+   `/Users/x/data/repo`, where `data` links to another disk, arrives as the link's target path
+   (say `/mnt/disk/data/repo`), not as opened. Proven for both.
 6. **Hermes sends the whole conversation every turn, and the board reads only its last user
    turn.** Its `pre_llm_call` payload carries `extra.conversation_history` (588 bytes on the
    first turn here, growing every turn), so `hook.sh` lets Hermes send up to 8 MB. The board's
@@ -210,11 +212,11 @@ is text; a missing field fails the hook. Source: `hooks/src/engine/mcp_runner.rs
 - `--dangerously-bypass-hook-trust` skips it for one run.
 - MyBoard does not write trust for the person.
 
-**What `board_capture` and `board_stop` received** (Proven, verbatim; `_meta.threadId` equals
-`session_id`):
+**What `board_capture` and `board_stop` received** (Proven, verbatim but for `cwd`, shortened to an
+example path; `_meta.threadId` equals `session_id`):
 
 ```json
-{"prompt":"Reply DONE","session_id":"01a0fa53-e809-77a0-aaa4-7bf7c53a72c5","cwd":"/Volumes/Sheriff SSD/companyos-data/tmp/0048/c4-test/repo-live","client":"codex"}
+{"prompt":"Reply DONE","session_id":"01a0fa53-e809-77a0-aaa4-7bf7c53a72c5","cwd":"/Users/x/code/repo-live","client":"codex"}
 {"session_id":"01a0fa53-e809-77a0-aaa4-7bf7c53a72c5","stop_hook_active":false,"client":"codex"}
 {"session_id":"01a0fa53-e809-77a0-aaa4-7bf7c53a72c5","stop_hook_active":true,"client":"codex"}
 ```
@@ -441,13 +443,13 @@ Details:
 an unapproved hook. Proven: no hook call before approval, one after `--accept-hooks`. MyBoard
 leaves the approval to the person.
 
-**`pre_llm_call` input** (Proven, verbatim, line breaks added; `conversation_history` already
-holds the current message):
+**`pre_llm_call` input** (Proven, verbatim, line breaks added, `cwd` shortened to an example path;
+`conversation_history` already holds the current message):
 
 ```json
 {"hook_event_name":"pre_llm_call","tool_name":null,"tool_input":null,
  "session_id":"20261002_050513_c2cb53",
- "cwd":"/Volumes/Sheriff SSD/companyos-data/tmp/0048/c5-test/repo-h",
+ "cwd":"/Users/x/code/repo-h",
  "extra":{"task_id":"3b5a30fd-2356-42e5-8899-3565b0786ad1",
   "turn_id":"20261002_050513_c2cb53:3b5a30fd-2356-42e5-8899-3565b0786ad1:641f0145",
   "user_message":"Reply DONE",

@@ -3,6 +3,23 @@
 MyBoard is a project board for AI agents. Every request you give an agent is captured in the
 project of the folder you are working in, and the agent files it as a task, bug, idea or decision.
 
+## Quick start
+
+1. **Get a board.** Install the MyBoard Mac app, or sign in to the hosted board at
+   https://board.founds.dev.
+2. **Connect.** On the board, open **Connect an agent** and pick the tab for your app: Claude Code,
+   Codex, Cursor, Gemini CLI, Hermes, claude.ai, Claude Desktop or ChatGPT.
+3. **Copy prompt**, and paste it into that app's agent. The agent runs the board's installer for
+   that app and ends by saying what is left to you, such as signing in or approving the hooks once.
+
+A tab that needs a token (in the Mac app, every coding agent's tab; on the hosted board, Cursor,
+Gemini CLI and Hermes) has you make it there first, and its prompt carries it: see
+[Your token](#your-token). A chat app's tab (claude.ai, Claude Desktop, ChatGPT) gives a connector
+URL to paste in that app instead.
+
+Then work as usual: each request you give the agent is filed in the project of the folder you work
+in. The rest of this README is the same setup by hand.
+
 ## Install
 
 ### Claude Code
@@ -83,6 +100,24 @@ it how.
 - **Cursor, Hermes, Gemini CLI, Antigravity**: `install.sh` sets them up (below). They need the
   board token, because their hooks reach the board through `~/.myboard/hook.sh`.
 
+### Your token
+
+Wherever this README says `--token-file <file>`, `<file>` is a file holding your MyBoard token. The
+board makes the token on its **Connect an agent** screen and shows it once:
+
+- **Mac app**: press **Make the token**. One token serves every AI app on that Mac.
+- **Hosted board**: open the Cursor, Gemini CLI or Hermes tab and press **Create an agent token**.
+  Claude Code and Codex need none on the hosted board: they sign in instead.
+
+Copy it, then save it without it reaching your shell history (macOS; elsewhere, paste it into the
+file with an editor and `chmod 600` it):
+
+```bash
+(umask 077; pbpaste > ~/myboard-token)
+```
+
+The board keeps only the token's hash, so it cannot show it again; if you lose it, make another.
+
 ### Cursor
 
 `sh install.sh --token-file <file> --only cursor` key-merges `~/.cursor/mcp.json` (the `myboard`
@@ -131,7 +166,8 @@ installs the hook client `~/.myboard/hook.sh`, then connects every app it detect
 Codex, Cursor, Hermes, Gemini CLI and Antigravity. Its last lines say what is left to you; for
 Codex and Hermes that is approving MyBoard's hooks once, when the app asks.
 
-The board serves it, so one line does it all:
+The board serves it, so one line does it all, with your token saved as `~/myboard-token`
+([Your token](#your-token)):
 
 ```bash
 curl -fsSL https://board.founds.dev/install | sh -s -- --token-file ~/myboard-token
