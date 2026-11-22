@@ -203,7 +203,7 @@ description: Use whenever MyBoard's board_* tools are available, or when the per
 # MyBoard
 
 MyBoard is the project board your work is filed to. You reach it through the `board_*` tools.
-Six rules cover almost everything. If no `board_*` tools are available, read "Without the tools".
+Seven rules cover almost everything. If no `board_*` tools are available, read "Without the tools".
 
 Hooks can fail without telling you (the board unreachable, not yet authenticated, an expired
 sign-in). Go by what is in your context, never by whether hooks are installed.
@@ -254,6 +254,12 @@ Keep every number, version, price and file path: those are the content. Cut the 
 question, preamble and essays. A body that only restates its title is a bookmark, not a
 record. If it does not fit, the record is doing two jobs, so split it.
 
+**Create records with `board_create`, never by writing a file into a board folder**, even when
+a `CLAUDE.md`, `AGENTS.md` or older note names a board path. A record written by hand into
+another project's board, or into a board folder no project reads, is not where the person
+looks. If a tool result says a record landed outside this folder's project, file it here
+with `board_create` unless the person asked for that other project.
+
 ## 4. Read before you write
 
 - `board_read` returns a `hash`. Pass it as `base_hash` to `board_write`.
@@ -278,6 +284,25 @@ When you add or remove a top-level app, service, package or data store, update t
 `canvas/architecture`, but only when the map already has items; an empty map is left for "Draw it"
 on the Architecture page. `board_canvas_draw` adds the new item and its links, and never moves or
 rewrites what is already there. `board_move` to `.trash/<id>.md` takes a removed one off.
+
+## 7. Put what you make in the project's Drive
+
+When you finish something the person will open, watch or send on (a render, video, image,
+PDF, HTML page, deck, export or report), upload it to the project's Drive, so they find it on the board
+instead of hunting for it on disk. Leave drafts, scratch and intermediate files out unless
+asked.
+
+- Look first: `board_files({path: "Drive"})`. Reuse the folders already there. When none
+  fits, make one with `board_create({parent: "Drive", title, type: "folder"})`. Group by who
+  or what it is for, then by kind, for example `Drive/<client>/videos/`.
+- Upload in two calls. Take the size and sha256 of the exact bytes, call
+  `board_upload({parent, name, mime, bytes, sha256})`, PUT the file to the `url` it returns
+  (`curl -fsS -T <file> "<url>"`), then call `board_upload_commit({ticket, parent})`.
+- A changed file is a new version: upload it under a new name (`-v2`), never over the old
+  one. A name already taken comes back as `-2`.
+- Tell the person the path the commit returns.
+- HTML pages and reports go in too; the board previews them in a sandbox. A type the Drive
+  refuses (`.svg`, scripts, programs) stays on disk: give the person its path.
 
 ## Without the tools
 
@@ -314,6 +339,9 @@ not "without the tools". MyBoard is not connected in this app only when no such 
 | `board_log` | Record a request that no hook captured. |
 | `board_requests` | List requests: `status` (`open` or `all`), `scope` (`session` or `project`). |
 | `board_request_close` | Close a request: `id`, `note`, and `record` or `drop`. |
+| `board_files` | What is in a Drive folder. |
+| `board_upload` | Step 1 of an upload: a link to PUT the bytes to, and a ticket. |
+| `board_upload_commit` | Step 2: register the file once the PUT succeeded. |
 MYBOARD_EMBEDDED_SKILL_MD
 }
 
@@ -335,6 +363,11 @@ are given. Those hooks cannot add to your context, so:
 - When you add or remove a top-level app, service, package or data store, and the architecture
   map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
   `myboard` skill says.
+- File records with `board_create`, never by writing a file into a board folder, even when an
+  instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) names a board path.
+- When you finish something the person will open or send on (a render, image, PDF, export),
+  upload it to the project's Drive with `board_upload` and `board_upload_commit`, as the
+  `myboard` skill says.
 - If no `board_*` tool is available, MyBoard is not connected in Cursor: say so.
 MYBOARD_EMBEDDED_CURSOR_RULE
 }
@@ -355,6 +388,11 @@ prompt into the project of the folder you work in. The `myboard` skill has the f
 - Read before you write: pass the `hash` from `board_read` as `base_hash` to `board_write`.
 - When you add or remove a top-level app, service, package or data store, and the architecture
   map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
+  `myboard` skill says.
+- File records with `board_create`, never by writing a file into a board folder, even when an
+  instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) names a board path.
+- When you finish something the person will open or send on (a render, image, PDF, export),
+  upload it to the project's Drive with `board_upload` and `board_upload_commit`, as the
   `myboard` skill says.
 MYBOARD_EMBEDDED_GEMINI_MD
 }
@@ -378,6 +416,11 @@ prompts, so you record them yourself:
 - File each request as the `myboard` skill says, and close it with `board_request_close`.
 - When you add or remove a top-level app, service, package or data store, and the architecture
   map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
+  `myboard` skill says.
+- File records with `board_create`, never by writing a file into a board folder, even when an
+  instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) names a board path.
+- When you finish something the person will open or send on (a render, image, PDF, export),
+  upload it to the project's Drive with `board_upload` and `board_upload_commit`, as the
   `myboard` skill says.
 MYBOARD_EMBEDDED_ANTIGRAVITY_RULE
 }

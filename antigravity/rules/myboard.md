@@ -16,3 +16,8 @@ prompts, so you record them yourself:
 - When you add or remove a top-level app, service, package or data store, and the architecture
   map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
   `myboard` skill says.
+- File records with `board_create`, never by writing a file into a board folder, even when an
+  instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) names a board path.
+- When you finish something the person will open or send on (a render, image, PDF, export),
+  upload it to the project's Drive with `board_upload` and `board_upload_commit`, as the
+  `myboard` skill says.
