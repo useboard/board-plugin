@@ -107,6 +107,19 @@ asked.
 - HTML pages and reports go in too; the board previews them in a sandbox. A type the Drive
   refuses (`.svg`, scripts, programs) stays on disk: give the person its path.
 
+## Docs: start from a template
+
+A doc from a template is one short call that sends only the values:
+`board_create({parent, title, type: "doc", template: "meeting-notes", fill: {meeting: "Kickoff", attendees: "Sara\nOmar"}})`.
+
+- `template: "list"` (with any `parent` and `title`) names the templates and their fields, `*`
+  marking a required one, and makes nothing.
+- `records: {from: "tasks", where: {status: "active"}, columns: [...]}`, or `records: {ids}` for
+  records you already hold, puts a snapshot table of those records in the doc.
+- `tz: "Asia/Riyadh"` gives `{{today}}` your user's date; it is UTC otherwise.
+- `template`, `fill` and `records` are refused without `type: "doc"`.
+- Write `tabs` only when no template fits, and never together with `template`.
+
 ## Without the tools
 
 In Claude Code the tools may be listed as deferred tools named `mcp__plugin_myboard_myboard__board_*`
