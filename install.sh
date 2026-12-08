@@ -309,12 +309,12 @@ asked.
 A doc from a template is one short call that sends only the values:
 `board_create({parent, title, type: "doc", template: "meeting-notes", fill: {meeting: "Kickoff", attendees: "Sara\nOmar"}})`.
 
-- `template: "list"` (with any `parent` and `title`) names the templates and their fields, `*`
-  marking a required one, and makes nothing.
+- `template: "list"` names the templates and their fields, `*` marking a required one, and
+  makes nothing. It still needs a `parent` you may write to.
 - `records: {from: "tasks", where: {status: "active"}, columns: [...]}`, or `records: {ids}` for
   records you already hold, puts a snapshot table of those records in the doc.
 - `tz: "Asia/Riyadh"` gives `{{today}}` your user's date; it is UTC otherwise.
-- `template`, `fill` and `records` are refused without `type: "doc"`.
+- Apart from the list, `template`, `fill` and `records` are refused without `type: "doc"`.
 - Write `tabs` only when no template fits, and never together with `template`.
 
 ## Without the tools
