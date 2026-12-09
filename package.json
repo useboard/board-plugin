@@ -7,6 +7,6 @@
     "build": "node scripts/build.mjs",
     "validate": "node scripts/validate.mjs",
     "set-origin": "node scripts/set-origin.mjs",
-    "test": "sh test/install-test.sh && node test/set-origin-test.mjs"
+    "test": "sh test/legacy-frozen.sh && sh test/install-test.sh && node test/set-origin-test.mjs"
   }
 }
