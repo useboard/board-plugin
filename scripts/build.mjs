@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // Build the plugins.
 //
-//   1. Each plugin's skills/ (plugins/* and codex/*) is deleted and copied afresh from
-//      shared/skills/, so no stale skill survives. The copies are committed, because a
-//      marketplace installs straight from the repo.
-//   2. plugins/myboard/ is zipped to dist/myboard.zip with the system `zip`, its files at the
+//   1. Each plugin's skills/ under marketplaces/board/ (plugins/* and codex/*) is deleted and
+//      copied afresh from shared/skills/board/, so no stale skill survives. The copies are
+//      committed, because a marketplace installs straight from the repo. The old myboard
+//      marketplace at the repo root is frozen (test/legacy-frozen.sh) and never written here.
+//   2. marketplaces/board/plugins/board/ is zipped to dist/board.zip with the system `zip`, its files at the
 //      root of the archive. The zip is reproducible: it is made from a staging copy in which every
 //      entry has the same fixed time and a normalised mode, entries go in sorted order, and
 //      `zip -X` leaves out extra attributes. It is built twice, and the build fails if the two
@@ -22,11 +23,13 @@ import {
 } from 'node:fs'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { renderInstaller } from './render-installer.mjs'
+import { cursorServer, renderInstaller } from './render-installer.mjs'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
-const sharedSkills = join(repo, 'shared', 'skills')
-const plugins = join(repo, 'plugins')
+const SKILL = 'board'
+const sharedSkill = join(repo, 'shared', 'skills', SKILL)
+const market = join(repo, 'marketplaces', 'board')
+const plugins = join(market, 'plugins')
 const dist = join(repo, 'dist')
 // Local time, which is what zip records, so the archive is the same in every time zone.
 const FIXED_TIME = new Date(1980, 0, 1, 0, 0, 0)
@@ -38,12 +41,12 @@ const subdirs = (dir) =>
     .map((d) => d.name)
     .sort()
 
-for (const [kind, root] of [['plugins', plugins], ['codex', join(repo, 'codex')]]) {
+for (const [kind, root] of [['plugins', plugins], ['codex', join(market, 'codex')]]) {
   for (const plugin of subdirs(root)) {
     const skills = join(root, plugin, 'skills')
     rmSync(skills, { recursive: true, force: true })
-    cpSync(sharedSkills, skills, { recursive: true, filter: notDsStore })
-    console.log(`skills shared/skills/ -> ${kind}/${plugin}/skills/`)
+    cpSync(sharedSkill, join(skills, SKILL), { recursive: true, filter: notDsStore })
+    console.log(`skills shared/skills/${SKILL}/ -> marketplaces/board/${kind}/${plugin}/skills/${SKILL}/`)
   }
 }
 
@@ -64,7 +67,7 @@ function entries(root) {
   return out.sort()
 }
 
-/** Zip plugins/<plugin>/ to `zipPath` reproducibly and return the archive's sha256. */
+/** Zip marketplaces/board/plugins/<plugin>/ to `zipPath` reproducibly and return the archive's sha256. */
 function zipPlugin(plugin, zipPath) {
   const stage = join(dist, `.stage-${plugin}`)
   rmSync(stage, { recursive: true, force: true })
@@ -83,29 +86,29 @@ function zipPlugin(plugin, zipPath) {
 }
 
 mkdirSync(dist, { recursive: true })
-const zip = join(dist, 'myboard.zip')
-const check = join(dist, '.check-myboard.zip')
-const sha256 = zipPlugin('myboard', zip)
-const again = zipPlugin('myboard', check)
+const zip = join(dist, 'board.zip')
+const check = join(dist, '.check-board.zip')
+const sha256 = zipPlugin('board', zip)
+const again = zipPlugin('board', check)
 rmSync(check, { force: true })
 if (again !== sha256) {
-  console.error(`build: two builds of dist/myboard.zip differ (${sha256} vs ${again}); the zip is not reproducible`)
+  console.error(`build: two builds of dist/board.zip differ (${sha256} vs ${again}); the zip is not reproducible`)
   process.exit(1)
 }
-console.log(`zip    plugins/myboard/ -> dist/myboard.zip  sha256 ${sha256}  (built twice, identical)`)
+console.log(`zip    marketplaces/board/plugins/board/ -> dist/board.zip  sha256 ${sha256}  (built twice, identical)`)
 console.log(execFileSync('zip', ['-sf', zip], { encoding: 'utf8' }).trimEnd().replace(/^/gm, '       '))
 
 const installer = join(repo, 'install.sh')
 writeFileSync(installer, renderInstaller(repo))
 chmodSync(installer, 0o755)
-console.log('install.sh <- installer/install.src.sh + shared/hook.sh + shared/skills/myboard/SKILL.md + ORIGIN')
+console.log('install.sh <- installer/install.src.sh + shared/hook.sh + shared/skills/board/SKILL.md + ORIGIN')
 
 // 4. Cursor's one-click install links for the cloud board (OAuth, so no token), from ORIGIN.
 //    https://cursor.com/docs/mcp/install-links: CONFIG is the server's JSON, without its name,
 //    base64-encoded, then URL-encoded the way that page's own link generator does it: the
 //    cursor:// link turns + into %2B first, so a + reaches Cursor's handler intact.
 const origin = readFileSync(join(repo, 'ORIGIN'), 'utf8').trim()
-const base64 = Buffer.from(JSON.stringify({ url: `${origin}/api/mcp`, headers: { 'x-myboard-folder': '${workspaceFolder}' } })).toString('base64')
+const base64 = Buffer.from(JSON.stringify(cursorServer(repo))).toString('base64')
 const config = encodeURIComponent(base64)
 const deepConfig = encodeURIComponent(base64.replace(/\+/g, '%2B'))
 writeFileSync(
@@ -113,8 +116,8 @@ writeFileSync(
   [
     '# Generated by scripts/build.mjs from ORIGIN: add the cloud board to Cursor (it signs in with OAuth).',
     '# The cursor:// link opens Cursor; the https:// one is for web pages, which drop custom schemes.',
-    `cursor://anysphere.cursor-deeplink/mcp/install?name=myboard&config=${deepConfig}`,
-    `https://cursor.com/en/install-mcp?name=myboard&config=${config}`,
+    `cursor://anysphere.cursor-deeplink/mcp/install?name=board&config=${deepConfig}`,
+    `https://cursor.com/en/install-mcp?name=board&config=${config}`,
     '',
   ].join('\n'),
 )

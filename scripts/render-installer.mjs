@@ -3,15 +3,26 @@
 //   @@ORIGIN@@       the origin in ORIGIN, which a board serving install.sh rewrites to itself
 //   @@PLUGIN_ORIGIN@@  the same origin, which nothing rewrites: the board the plugins name
 //   @@HOOK_SH@@      shared/hook.sh, in a heredoc
-//   @@SKILL_MD@@     shared/skills/myboard/SKILL.md, in a heredoc
-//   @@CURSOR_RULE@@, @@GEMINI_MD@@, @@ANTIGRAVITY_RULE@@   cursor/rules/myboard.mdc,
-//                    gemini/GEMINI.md and antigravity/rules/myboard.md, in heredocs
+//   @@CLIENT_VERSION@@ package.json's version, sent as x-board-client by every config it writes,
+//                    so the board answers in the Board dialect
+//   @@SKILL_MD@@     shared/skills/board/SKILL.md, in a heredoc
+//   @@CURSOR_RULE@@, @@GEMINI_MD@@, @@ANTIGRAVITY_RULE@@   cursor/rules/board.mdc,
+//                    gemini/GEMINI.md and antigravity/rules/board.md, in heredocs
 //   @@JSON_NODE@@    installer/json/core.js + node.js, in single quotes
 //   @@JSON_JXA@@     installer/json/core.js + jxa.js, in single quotes
 //   @@JSON_PYTHON@@  installer/json/engine.py, in single quotes
 // build.mjs writes it; validate.mjs checks the committed one is current.
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+
+/** package.json's version: the x-board-client header every new config sends. */
+export const clientVersion = (repo) => JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).version
+
+/** The cloud board's server as Cursor's one-click link installs it (OAuth, so no token). */
+export const cursorServer = (repo) => ({
+  url: `${readFileSync(join(repo, 'ORIGIN'), 'utf8').trim()}/api/mcp`,
+  headers: { 'x-board-folder': '${workspaceFolder}', 'x-board-client': clientVersion(repo) },
+})
 
 export function renderInstaller(repo) {
   const read = (path) => readFileSync(join(repo, path), 'utf8')
@@ -31,11 +42,12 @@ export function renderInstaller(repo) {
     '@@GENERATED@@': 'Generated from installer/install.src.sh by scripts/build.mjs: edit that, not this.',
     '@@ORIGIN@@': read('ORIGIN').trim(),
     '@@PLUGIN_ORIGIN@@': read('ORIGIN').trim(),
-    '@@HOOK_SH@@': heredoc('shared/hook.sh', 'MYBOARD_EMBEDDED_HOOK_SH'),
-    '@@SKILL_MD@@': heredoc('shared/skills/myboard/SKILL.md', 'MYBOARD_EMBEDDED_SKILL_MD'),
-    '@@CURSOR_RULE@@': heredoc('cursor/rules/myboard.mdc', 'MYBOARD_EMBEDDED_CURSOR_RULE'),
-    '@@GEMINI_MD@@': heredoc('gemini/GEMINI.md', 'MYBOARD_EMBEDDED_GEMINI_MD'),
-    '@@ANTIGRAVITY_RULE@@': heredoc('antigravity/rules/myboard.md', 'MYBOARD_EMBEDDED_ANTIGRAVITY_RULE'),
+    '@@CLIENT_VERSION@@': clientVersion(repo),
+    '@@HOOK_SH@@': heredoc('shared/hook.sh', 'BOARD_EMBEDDED_HOOK_SH'),
+    '@@SKILL_MD@@': heredoc('shared/skills/board/SKILL.md', 'BOARD_EMBEDDED_SKILL_MD'),
+    '@@CURSOR_RULE@@': heredoc('cursor/rules/board.mdc', 'BOARD_EMBEDDED_CURSOR_RULE'),
+    '@@GEMINI_MD@@': heredoc('gemini/GEMINI.md', 'BOARD_EMBEDDED_GEMINI_MD'),
+    '@@ANTIGRAVITY_RULE@@': heredoc('antigravity/rules/board.md', 'BOARD_EMBEDDED_ANTIGRAVITY_RULE'),
     '@@JSON_NODE@@': quoted('installer/json/core.js', 'installer/json/node.js'),
     '@@JSON_JXA@@': quoted('installer/json/core.js', 'installer/json/jxa.js'),
     '@@JSON_PYTHON@@': quoted('installer/json/engine.py'),

@@ -3,18 +3,23 @@
 //
 //   node scripts/set-origin.mjs <origin>                stamp this repo in place
 //   node scripts/set-origin.mjs <origin> --out <dir>    stamp a copy of the repo in <dir>, for local tests
-//        [--local-origin <origin>]                      ...and point the copy's myboard-local at another board
+//        [--local-origin <origin>]                      ...and point the copy's board-local at another board
 //   node scripts/set-origin.mjs <origin> --dry-run      print every change, write nothing (with or without --out)
 //
 // ORIGIN holds the origin currently stamped. Every occurrence of it in README.md, install.sh,
-// installer/**, plugins/myboard/**, codex/myboard/**, docs/**, shared/** and every plugin's
-// skills/** (the copies of shared/, so they cannot drift from it) is replaced with <origin>, and
+// installer/**, marketplaces/board/plugins/board/**, marketplaces/board/codex/board/**, docs/**,
+// shared/** and every new plugin's skills/** (the copies of shared/skills/board/, so they cannot
+// drift from it) is replaced with <origin>, and
 // ORIGIN is updated to match. So is its HOST where the files name it bare, as prose does
 // ("the plugins in this repo name `board.example`"), matched as a whole host name only. Stamping
 // must undo byte for byte, so it refuses when <origin> or its host already appears in those
 // files for some other reason.
 //
-// myboard-local (plugins/ and codex/) talks to the Mac app at 127.0.0.1:4137 and is never
+// The old myboard marketplace (the root .claude-plugin/, .agents/, plugins/, codex/ and
+// shared/skills/myboard/) is frozen (test/legacy-frozen.sh) and never stamped: its plugins keep
+// naming the origin they were installed with.
+//
+// board-local (plugins/ and codex/) talks to the Mac app at 127.0.0.1:4137 and is never
 // re-pointed in place. Only a --out copy may point it elsewhere, with --local-origin (tests run a
 // throwaway board on :4160).
 // Every change is worked out before anything is written. Rebuild dist/ afterwards.
@@ -27,7 +32,9 @@ import { fileURLToPath } from 'node:url'
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const USAGE = 'usage: node scripts/set-origin.mjs <origin> [--out <dir> [--local-origin <origin>]] [--dry-run]'
 const NOT_COPIED = new Set(['.git', 'node_modules', 'dist', '.DS_Store'])
-const LOCAL_MCPS = [join('plugins', 'myboard-local', '.mcp.json'), join('codex', 'myboard-local', '.mcp.json')]
+const MARKET = join('marketplaces', 'board')
+const LOCAL_MCPS = [join(MARKET, 'plugins', 'board-local', '.mcp.json'), join(MARKET, 'codex', 'board-local', '.mcp.json')]
+const FROZEN_SKILL = join('shared', 'skills', 'myboard')
 
 function fail(message) {
   console.error(`set-origin: ${message}`)
@@ -88,7 +95,7 @@ for (let i = 0; i < args.length; i++) {
 }
 if (positional.length !== 1) fail(USAGE)
 const out = flags['--out']
-if (flags['--local-origin'] && !out) fail('--local-origin works only with --out: myboard-local is never re-pointed in place')
+if (flags['--local-origin'] && !out) fail('--local-origin works only with --out: board-local is never re-pointed in place')
 
 const next = toOrigin(positional[0], 'the new origin')
 const current = toOrigin(readFileSync(join(repo, 'ORIGIN'), 'utf8').trim(), 'ORIGIN')
@@ -136,13 +143,13 @@ const stampedFiles = [
     join(repo, 'README.md'),
     join(repo, 'install.sh'),
     ...files(join(repo, 'installer')),
-    ...files(join(repo, 'plugins', 'myboard')),
-    ...files(join(repo, 'codex', 'myboard')),
+    ...files(join(repo, MARKET, 'plugins', 'board')),
+    ...files(join(repo, MARKET, 'codex', 'board')),
     ...(existsSync(join(repo, 'docs')) ? files(join(repo, 'docs')) : []),
-    ...files(join(repo, 'shared')),
+    ...files(join(repo, 'shared')).filter((file) => !relative(repo, file).startsWith(FROZEN_SKILL + sep)),
     ...['plugins', 'codex'].flatMap((kind) =>
-      readdirSync(join(repo, kind))
-        .map((plugin) => join(repo, kind, plugin, 'skills'))
+      readdirSync(join(repo, MARKET, kind))
+        .map((plugin) => join(repo, MARKET, kind, plugin, 'skills'))
         .filter((skills) => existsSync(skills))
         .flatMap(files),
     ),
@@ -169,8 +176,8 @@ if (next !== current) {
 
 for (const localMcp of localNext ? LOCAL_MCPS : []) {
   const text = readFileSync(join(repo, localMcp), 'utf8')
-  const url = JSON.parse(text).mcpServers?.myboard?.url
-  if (!url) fail(`${localMcp} has no mcpServers.myboard.url`)
+  const url = JSON.parse(text).mcpServers?.board?.url
+  if (!url) fail(`${localMcp} has no mcpServers.board.url`)
   const localCurrent = new URL(url).origin
   if (localNext !== localCurrent) {
     writes.push([localMcp, text.split(localCurrent).join(localNext), `${localCurrent} -> ${localNext}`])

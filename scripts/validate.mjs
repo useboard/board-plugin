@@ -1,33 +1,43 @@
 #!/usr/bin/env node
 // Validate the repo. Exits 1 if any check fails.
 //
+// Two trees. The old myboard marketplace at the root (.claude-plugin/, .agents/, plugins/, codex/,
+// shared/skills/myboard/) is frozen: check 0 holds it to test/legacy-frozen.sha256, byte for
+// byte, and nothing else here reads it. Every other check is of the board marketplace in
+// marketplaces/board/, whose plugins are board and board-local.
+//
+//   0. the frozen tree is byte-identical to 990ae6e (test/legacy-frozen.sh), and the new
+//      marketplace's name is not the frozen one's, so neither can stand in for the other
 //   1. every JSON file parses (a file that does not is reported once)
 //   2. every marketplace entry's source directory holds a plugin.json with the entry's name
 //   3. each plugin's skills/ holds exactly the skills in shared/skills/, byte for byte (run build.mjs)
 //   4. each plugin's hooks are exactly UserPromptSubmit -> board_capture, Stop -> board_stop and
 //      PostToolUse -> board_tool, one per matcher in CLAUDE_TOOL_MATCHERS for that plugin (the
 //      cloud plugin's board is hosted and can do nothing with a local file, so it has the to-do
-//      matcher only), each with a timeout, all mcp_tool calls to plugin:<plugin name>:myboard.
+//      matcher only), each with a timeout, all mcp_tool calls to plugin:<plugin name>:board.
 //      Never SessionStart: Claude Code refuses mcp_tool hooks there ("no MCP client context").
-//   5. .mcp.json declares the myboard server at <ORIGIN>/api/mcp (myboard), or at
-//      http://127.0.0.1:4137/api/mcp (myboard-local; not checked in a stamped copy, which has no .git),
-//      with the header X-MyBoard-Entrypoint: ${CLAUDE_CODE_ENTRYPOINT:-}
+//   5. .mcp.json declares the board server at <ORIGIN>/api/mcp (board), or at
+//      http://127.0.0.1:4137/api/mcp (board-local; not checked in a stamped copy, which has no .git),
+//      with the headers x-board-entrypoint: ${CLAUDE_CODE_ENTRYPOINT:-} and x-board-client:
+//      <package.json version>; plugin.json's version is that version, and so is shared/hook.sh's
+//      CLIENT_VERSION
 //   6. every .sh is executable, on disk and in the git index, and parses with sh -n and
 //      dash -n (where dash is installed); and
 //      install.sh is current: what build.mjs would render from its sources now
 //   7. no plugin has a top-level bin/ (claude.ai chat and Cowork refuse such a plugin)
 //   8. `claude plugin validate` passes for each plugin and for the marketplace (60 s limit each)
-//   9. the Codex marketplace (.agents/plugins/marketplace.json) lists exactly codex/myboard and
-//      codex/myboard-local; each has a .codex-plugin/plugin.json of that name, the skill copies,
+//   9. the Codex marketplace (.agents/plugins/marketplace.json) lists exactly codex/board and
+//      codex/board-local; each has a .codex-plugin/plugin.json of that name, the skill copies,
 //      and hooks that are exactly UserPromptSubmit -> board_capture, Stop -> board_stop and, for
-//      myboard-local only, PostToolUse (apply_patch) -> board_tool,
-//      mcp_tool calls to the bare server name "myboard" (Codex does not use plugin:<p>:<s>) with
-//      client "codex" and a timeout; its .mcp.json points myboard at <ORIGIN>/api/mcp, or at
+//      board-local only, PostToolUse (apply_patch) -> board_tool,
+//      mcp_tool calls to the bare server name "board" (Codex does not use plugin:<p>:<s>) with
+//      client "codex" and a timeout; its .mcp.json points board at <ORIGIN>/api/mcp, or at
 //      http://127.0.0.1:4137/api/mcp with an http_headers_helper that is run here against a
-//      fake HOME and must print the bearer header for a plain token and {} for anything else;
+//      fake HOME and must print the bearer header for a plain token and {} for anything else,
+//      and is the installer's codex_token_helper; it sends x-board-client in http_headers;
 //      and its tools approve exactly CODEX_APPROVED_TOOLS in installer/install.src.sh, the tools
 //      the installer approves when it connects Codex without the plugin (bugs/1088)
-//  10. cursor/install-links.txt is current: both links install <ORIGIN>/api/mcp as myboard; and
+//  10. cursor/install-links.txt is current: both links install <ORIGIN>/api/mcp as board; and
 //      the Cursor rule, the Antigravity rule and GEMINI.md have the frontmatter their apps need,
 //      and they and the skill tell the agent to call memory_recall() at the start of a session,
 //      and to update the architecture map (canvas/architecture, board_canvas_draw) when it adds or
@@ -41,10 +51,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { renderInstaller } from './render-installer.mjs'
+import { cursorServer, renderInstaller } from './render-installer.mjs'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
-const SERVER = 'myboard'
+const market = join(repo, 'marketplaces', 'board')
+const SERVER = 'board'
+const VERSION = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8')).version
 const LOCAL_URL = 'http://127.0.0.1:4137/api/mcp'
 // The tools after which Claude Code calls board_tool (plans/0059 1.8): the edit tools, whose file
 // may be a record of the Mac app's board, and the to-do tools, whose list is a request's progress.
@@ -52,7 +64,7 @@ const LOCAL_URL = 'http://127.0.0.1:4137/api/mcp'
 // edit would be a round trip for nothing (the A4 review), and the cloud plugin has the to-do one.
 const EDIT_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit'
 const TODO_MATCHER = 'TodoWrite|TaskCreate|TaskUpdate'
-const CLAUDE_TOOL_MATCHERS = { myboard: [TODO_MATCHER], 'myboard-local': [EDIT_MATCHER, TODO_MATCHER] }
+const CLAUDE_TOOL_MATCHERS = { board: [TODO_MATCHER], 'board-local': [EDIT_MATCHER, TODO_MATCHER] }
 const hooksFor = (name) => [...(CLAUDE_TOOL_MATCHERS[name] ?? []).map(() => 'PostToolUse -> board_tool'), 'Stop -> board_stop', 'UserPromptSubmit -> board_capture'].sort()
 const NOT_SCANNED = new Set(['.git', 'node_modules', 'dist'])
 const isRepo = existsSync(join(repo, '.git'))
@@ -100,15 +112,24 @@ const before = problems.length
 for (const file of jsonFiles) readJson(file)
 if (problems.length === before) ok(`${jsonFiles.length} JSON files parse`)
 
+// 0. The frozen tree, and the two marketplaces' names
+const frozen = spawnSync('sh', [join(repo, 'test', 'legacy-frozen.sh'), repo], { encoding: 'utf8' })
+if (frozen.status !== 0) problem(`the frozen myboard marketplace changed:\n${frozen.stdout.trim()}`)
+else ok('the frozen myboard marketplace is byte-identical to 990ae6e')
+const oldName = readJson(join(repo, '.claude-plugin', 'marketplace.json'))?.name
+const newName = readJson(join(market, '.claude-plugin', 'marketplace.json'))?.name
+if (oldName !== 'myboard' || newName !== 'board') problem(`the marketplaces are named "${oldName}" (root) and "${newName}" (marketplaces/board); must be "myboard" and "board"`)
+else ok('the frozen marketplace is myboard and the new one board')
+
 // 2. Marketplace entries
-const marketplacePath = join(repo, '.claude-plugin', 'marketplace.json')
+const marketplacePath = join(market, '.claude-plugin', 'marketplace.json')
 for (const entry of readJson(marketplacePath)?.plugins ?? []) {
   const where = `${rel(marketplacePath)} "${entry?.name}"`
   if (typeof entry?.source !== 'string') {
     skip(`${where}: source is not a local directory`)
     continue
   }
-  const dir = join(repo, entry.source)
+  const dir = join(market, entry.source)
   const manifestPath = join(dir, '.claude-plugin', 'plugin.json')
   if (!existsSync(dir)) problem(`${where}: source ${entry.source} does not exist`)
   else if (!existsSync(manifestPath)) problem(`${where}: ${entry.source} has no .claude-plugin/plugin.json`)
@@ -119,7 +140,7 @@ for (const entry of readJson(marketplacePath)?.plugins ?? []) {
   }
 }
 
-const pluginsDir = join(repo, 'plugins')
+const pluginsDir = join(market, 'plugins')
 const sharedSkills = join(repo, 'shared', 'skills')
 const plugins = subdirs(pluginsDir)
 
@@ -128,7 +149,7 @@ const digest = (dir) =>
   existsSync(dir)
     ? new Map(files(dir).map((f) => [relative(dir, f), createHash('sha256').update(readFileSync(f)).digest('hex')]))
     : new Map()
-const skills = subdirs(sharedSkills)
+const skills = ['board'] // shared/skills/myboard is the frozen tree's
 for (const plugin of plugins) {
   const dir = join(pluginsDir, plugin, 'skills')
   const extra = existsSync(dir) ? readdirSync(dir).filter((n) => n !== '.DS_Store' && !skills.includes(n)) : []
@@ -156,7 +177,7 @@ function hookFiles(pluginDir, manifest) {
 }
 
 const origin = readFileSync(join(repo, 'ORIGIN'), 'utf8').trim()
-const expectedUrl = { myboard: `${origin}/api/mcp`, 'myboard-local': LOCAL_URL }
+const expectedUrl = { board: `${origin}/api/mcp`, 'board-local': LOCAL_URL }
 
 for (const plugin of plugins) {
   const dir = join(pluginsDir, plugin)
@@ -199,8 +220,11 @@ for (const plugin of plugins) {
   else ok(`${rel(mcpPath)}: ${SERVER} at ${url}`)
   // Claude Code fills it from CLAUDE_CODE_ENTRYPOINT, which says how it was started, so the board
   // can tell a run nobody watches from a session (bugs/1087); ":-" keeps an unset one quiet.
-  const entry = existsSync(mcpPath) ? readJson(mcpPath)?.mcpServers?.[SERVER]?.headers?.['X-MyBoard-Entrypoint'] : undefined
-  if (entry !== '${CLAUDE_CODE_ENTRYPOINT:-}') problem(`${rel(mcpPath)}: headers must send X-MyBoard-Entrypoint: \${CLAUDE_CODE_ENTRYPOINT:-}, has ${JSON.stringify(entry)}`)
+  // x-board-client says the plugin is a Board one, so the board answers in Board's words.
+  const headers = existsSync(mcpPath) ? readJson(mcpPath)?.mcpServers?.[SERVER]?.headers : undefined
+  const wantHeaders = { 'x-board-client': VERSION, 'x-board-entrypoint': '${CLAUDE_CODE_ENTRYPOINT:-}' }
+  if (JSON.stringify(headers) !== JSON.stringify(wantHeaders)) problem(`${rel(mcpPath)}: headers must be ${JSON.stringify(wantHeaders)}, are ${JSON.stringify(headers)}`)
+  if (manifest.version !== VERSION) problem(`${rel(dir)}/.claude-plugin/plugin.json: version is ${manifest.version}, must be package.json's ${VERSION}`)
 
   if (existsSync(join(dir, 'bin'))) problem(`${rel(dir)}/bin exists; claude.ai chat and Cowork refuse a plugin with a top-level bin/`)
   else ok(`${rel(dir)}: no top-level bin/`)
@@ -232,7 +256,7 @@ try {
 }
 
 // 8. claude plugin validate
-for (const target of [...plugins.map((p) => join(pluginsDir, p)), repo]) {
+for (const target of [...plugins.map((p) => join(pluginsDir, p)), market]) {
   const run = spawnSync('claude', ['plugin', 'validate', target], { encoding: 'utf8', timeout: 60_000 })
   if (run.error) {
     const why = { ENOENT: 'the claude CLI is not on PATH', ETIMEDOUT: 'timed out after 60 s' }[run.error.code] ?? run.error.message
@@ -246,29 +270,31 @@ for (const target of [...plugins.map((p) => join(pluginsDir, p)), repo]) {
 }
 
 // 9. Codex plugins
-const codexDir = join(repo, 'codex')
-const CODEX_PLUGINS = ['myboard', 'myboard-local']
+const codexDir = join(market, 'codex')
+const CODEX_PLUGINS = ['board', 'board-local']
 const CODEX_HOOKS = {
   UserPromptSubmit: { tool: 'board_capture', input: { prompt: '${prompt}', session_id: '${session_id}', cwd: '${cwd}', client: 'codex' } },
   // Codex runs PostToolUse after apply_patch, its one file-writing tool, and not after update_plan:
-  // myboard-local only, since the cloud board can do nothing with a local file (CODEX_LOCAL_ONLY).
+  // board-local only, since the cloud board can do nothing with a local file (CODEX_LOCAL_ONLY).
   PostToolUse: { tool: 'board_tool', matcher: 'apply_patch', input: { tool: '${tool_name}', patch: '${tool_input.command}', session_id: '${session_id}', cwd: '${cwd}', client: 'codex' } },
   Stop: { tool: 'board_stop', input: { session_id: '${session_id}', stop_hook_active: '${stop_hook_active}', client: 'codex' } },
 }
 const CODEX_LOCAL_ONLY = new Set(['PostToolUse'])
-const codexHooksFor = (name) => Object.fromEntries(Object.entries(CODEX_HOOKS).filter(([event]) => name === 'myboard-local' || !CODEX_LOCAL_ONLY.has(event)))
-const codexMarketPath = join(repo, '.agents', 'plugins', 'marketplace.json')
+const codexHooksFor = (name) => Object.fromEntries(Object.entries(CODEX_HOOKS).filter(([event]) => name === 'board-local' || !CODEX_LOCAL_ONLY.has(event)))
+const codexMarketPath = join(market, '.agents', 'plugins', 'marketplace.json')
 const codexMarket = existsSync(codexMarketPath) ? readJson(codexMarketPath) : undefined
 if (!codexMarket) problem(`${rel(codexMarketPath)} is missing; Codex would read .claude-plugin/marketplace.json and install the Claude plugins`)
 else {
   const listed = (codexMarket.plugins ?? []).map((p) => `${p?.name}=${typeof p?.source === 'string' ? p.source : p?.source?.path}`)
   const want = CODEX_PLUGINS.map((name) => `${name}=./codex/${name}`)
-  if (codexMarket.name !== 'myboard') problem(`${rel(codexMarketPath)}: name is "${codexMarket.name}", must be "myboard"`)
+  if (codexMarket.name !== 'board') problem(`${rel(codexMarketPath)}: name is "${codexMarket.name}", must be "board"`)
   else if (listed.sort().join() !== want.sort().join()) problem(`${rel(codexMarketPath)}: plugins are [${listed.join(', ')}], must be [${want.join(', ')}]`)
   else ok(`${rel(codexMarketPath)} lists ${want.join(', ')}`)
 }
-const codexUrl = { myboard: `${origin}/api/mcp`, 'myboard-local': LOCAL_URL }
-const approvedLine = /^CODEX_APPROVED_TOOLS='([a-z_ ]+)'$/m.exec(readFileSync(join(repo, 'installer', 'install.src.sh'), 'utf8'))
+const codexUrl = { board: `${origin}/api/mcp`, 'board-local': LOCAL_URL }
+const installerSource = readFileSync(join(repo, 'installer', 'install.src.sh'), 'utf8')
+const approvedLine = /^CODEX_APPROVED_TOOLS='([a-z_ ]+)'$/m.exec(installerSource)
+const installerHelper = /\ncodex_token_helper\(\) \{\n\tcat <<'BOARD_TOKEN_HELPER'\n(.*)\nBOARD_TOKEN_HELPER\n\}/.exec(installerSource)?.[1]
 if (!approvedLine) problem('installer/install.src.sh has no CODEX_APPROVED_TOOLS line')
 const approved = JSON.stringify(Object.fromEntries((approvedLine?.[1] ?? '').split(' ').filter(Boolean).map((t) => [t, { approval_mode: 'approve' }])))
 for (const name of CODEX_PLUGINS) {
@@ -285,11 +311,12 @@ for (const name of CODEX_PLUGINS) {
     if (typeof path !== 'string' || !path.startsWith('./')) problem(`${rel(dir)}/.codex-plugin/plugin.json: ${field} must be a "./" path`)
     else if (!existsSync(join(dir, path))) problem(`${rel(dir)}/.codex-plugin/plugin.json: ${field} ${path} does not exist`)
   }
-  const want = digest(join(sharedSkills, 'myboard'))
-  const have = digest(join(dir, 'skills', 'myboard'))
+  const want = digest(join(sharedSkills, 'board'))
+  const have = digest(join(dir, 'skills', 'board'))
   if ([...new Set([...want.keys(), ...have.keys()])].some((f) => want.get(f) !== have.get(f))) {
-    problem(`${rel(dir)}/skills/myboard differs from shared/skills/myboard; run node scripts/build.mjs`)
+    problem(`${rel(dir)}/skills/board differs from shared/skills/board; run node scripts/build.mjs`)
   }
+  if (manifest.version !== VERSION) problem(`${rel(dir)}/.codex-plugin/plugin.json: version is ${manifest.version}, must be package.json's ${VERSION}`)
   const hooks = typeof manifest.hooks === 'string' && existsSync(join(dir, manifest.hooks)) ? readJson(join(dir, manifest.hooks)) : undefined
   const events = Object.keys(hooks?.hooks ?? {}).sort()
   const wantHooks = codexHooksFor(name)
@@ -309,20 +336,22 @@ for (const name of CODEX_PLUGINS) {
   if (!server?.url) problem(`${rel(dir)}/.mcp.json must declare the "${SERVER}" server, with a url`)
   else if (codexUrl[name] === LOCAL_URL && !isRepo) skip(`${rel(dir)}/.mcp.json: url ${server.url} not checked in a stamped copy`)
   else if (server.url !== codexUrl[name]) problem(`${rel(dir)}/.mcp.json: url is ${server.url}, must be ${codexUrl[name]}`)
-  if (name === 'myboard' && server && Object.keys(server).join() !== 'url,tools') problem(`${rel(dir)}/.mcp.json: the cloud server must hold only its url (OAuth via codex mcp login) and tools`)
+  if (name === 'board' && server && Object.keys(server).join() !== 'url,http_headers,tools') problem(`${rel(dir)}/.mcp.json: the cloud server must hold only its url (OAuth via codex mcp login), http_headers and tools`)
+  if (server && JSON.stringify(server.http_headers) !== JSON.stringify({ 'x-board-client': VERSION })) problem(`${rel(dir)}/.mcp.json: http_headers must be {"x-board-client":"${VERSION}"}, are ${JSON.stringify(server.http_headers)}`)
+  if (name === 'board-local' && server && server.http_headers_helper !== installerHelper) problem(`${rel(dir)}/.mcp.json: http_headers_helper differs from codex_token_helper in installer/install.src.sh`)
   if (server && JSON.stringify(server.tools) !== approved) problem(`${rel(dir)}/.mcp.json: tools is ${JSON.stringify(server.tools)}, must approve exactly CODEX_APPROVED_TOOLS: ${approved}`)
-  if (name === 'myboard-local' && server) {
-    const fake = mkdtempSync(join(tmpdir(), 'myboard-validate-'))
+  if (name === 'board-local' && server) {
+    const fake = mkdtempSync(join(tmpdir(), 'board-validate-'))
     const helper = (credentials) => {
-      mkdirSync(join(fake, '.myboard'), { recursive: true })
-      writeFileSync(join(fake, '.myboard', 'credentials'), credentials)
+      mkdirSync(join(fake, '.board'), { recursive: true })
+      writeFileSync(join(fake, '.board', 'credentials'), credentials)
       // Codex runs the helper as sh -c with only HOME, PATH and a few locale variables.
       return spawnSync('sh', ['-c', server.http_headers_helper ?? 'exit 1'], { encoding: 'utf8', env: { HOME: fake, PATH: '/usr/bin:/bin' } })
     }
     const good = helper('{"origin":"http://127.0.0.1:4137","token":"fb_a1.B2~c3+d4/e5=f6-"}\n')
     const pretty = helper('{\n  "origin": "http://127.0.0.1:4137",\n  "token": "fb_pretty"\n}\n')
     const bad = helper('{"origin":"x","token":"fb_\\"evil"}\n')
-    rmSync(join(fake, '.myboard'), { recursive: true, force: true })
+    rmSync(join(fake, '.board'), { recursive: true, force: true })
     const none = spawnSync('sh', ['-c', server.http_headers_helper ?? 'exit 1'], { encoding: 'utf8', env: { HOME: fake, PATH: '/usr/bin:/bin' } })
     rmSync(fake, { recursive: true, force: true })
     if (good.status !== 0 || good.stdout !== '{"Authorization":"Bearer fb_a1.B2~c3+d4/e5=f6-"}') problem(`${rel(dir)}/.mcp.json: http_headers_helper printed ${JSON.stringify(good.stdout)} for a plain token`)
@@ -337,7 +366,7 @@ for (const name of CODEX_PLUGINS) {
 // 10. Cursor's install links (build.mjs writes them from ORIGIN) and the per-app context files
 const linkPath = join(repo, 'cursor', 'install-links.txt')
 const links = existsSync(linkPath) ? readFileSync(linkPath, 'utf8').split('\n').filter((l) => /^(cursor|https):\/\//.test(l)) : []
-const wantServer = JSON.stringify({ url: `${origin}/api/mcp`, headers: { 'x-myboard-folder': '${workspaceFolder}' } })
+const wantServer = JSON.stringify(cursorServer(repo))
 const decoded = links.map((link) => {
   try {
     const url = new URL(link)
@@ -353,8 +382,8 @@ else if (decoded.some(([name, config]) => name !== SERVER || config !== wantServ
 } else ok(`${rel(linkPath)}: both links install ${wantServer}`)
 // The frontmatter is what lies between the first two --- lines; the key must be inside it.
 for (const [path, key] of [
-  ['cursor/rules/myboard.mdc', /^alwaysApply: true$/m],
-  ['antigravity/rules/myboard.md', /^trigger: always_on$/m],
+  ['cursor/rules/board.mdc', /^alwaysApply: true$/m],
+  ['antigravity/rules/board.md', /^trigger: always_on$/m],
 ]) {
   const text = existsSync(join(repo, path)) ? readFileSync(join(repo, path), 'utf8') : ''
   const frontmatter = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1]
@@ -362,10 +391,13 @@ for (const [path, key] of [
   else if (!key.test(frontmatter)) problem(`${path}: its frontmatter lacks ${key}`)
   else ok(`${path} has ${key} in its frontmatter`)
 }
-if (!/^# MyBoard\n/.test(existsSync(join(repo, 'gemini/GEMINI.md')) ? readFileSync(join(repo, 'gemini/GEMINI.md'), 'utf8') : '')) problem('gemini/GEMINI.md is missing or does not start with "# MyBoard"')
+if (!/^# Board\n/.test(existsSync(join(repo, 'gemini/GEMINI.md')) ? readFileSync(join(repo, 'gemini/GEMINI.md'), 'utf8') : '')) problem('gemini/GEMINI.md is missing or does not start with "# Board"')
+const hookVersion = /^CLIENT_VERSION='([^']*)'$/m.exec(readFileSync(join(repo, 'shared', 'hook.sh'), 'utf8'))?.[1]
+if (hookVersion !== VERSION) problem(`shared/hook.sh: CLIENT_VERSION is ${hookVersion}, must be package.json's ${VERSION}`)
+else ok(`shared/hook.sh sends x-board-client: ${VERSION}`)
 // The board's memory is read at the start of every session: the skill says so, and so does every
 // context file an app loads always, since an app may load the skill only when a task matches it.
-for (const path of ['shared/skills/myboard/SKILL.md', 'cursor/rules/myboard.mdc', 'gemini/GEMINI.md', 'antigravity/rules/myboard.md']) {
+for (const path of ['shared/skills/board/SKILL.md', 'cursor/rules/board.mdc', 'gemini/GEMINI.md', 'antigravity/rules/board.md']) {
   const text = existsSync(join(repo, path)) ? readFileSync(join(repo, path), 'utf8') : ''
   if (!text.includes('`memory_recall()`')) problem(`${path} does not tell the agent to call memory_recall() at the start of a session`)
   else ok(`${path} names memory_recall() for the start of a session`)
