@@ -58,7 +58,20 @@ try {
   check('...README carries no trace of the old origin or its bare host', !readme.includes(HOST), readme.match(new RegExp(`.{0,40}${HOST.replace(/\./g, '\\.')}.{0,40}`))?.[0])
   check('...and names the new host bare where it named the old one bare', readme.includes(`\`${new URL(NEXT).host}\``))
   check('...the cloud plugin points at the new origin',
-    JSON.parse(readFileSync(join(copy, 'plugins', 'myboard', '.mcp.json'), 'utf8')).mcpServers.myboard.url === `${NEXT}/api/mcp`)
+    JSON.parse(readFileSync(join(copy, 'marketplaces', 'board', 'plugins', 'board', '.mcp.json'), 'utf8')).mcpServers.board.url === `${NEXT}/api/mcp`)
+  check('...and so does the Codex one',
+    JSON.parse(readFileSync(join(copy, 'marketplaces', 'board', 'codex', 'board', '.mcp.json'), 'utf8')).mcpServers.board.url === `${NEXT}/api/mcp`)
+  const frozen = spawnSync('sh', [join(repo, 'test', 'legacy-frozen.sh'), copy], { encoding: 'utf8' })
+  check('...and the frozen myboard marketplace is not touched', frozen.status === 0, frozen.stdout)
+
+  /* ── a copy stamped from the old host: the frozen plugins name it, so this is the stamp that could reach them ── */
+  const rollback = join(base, 'rollback')
+  run(repo, ORIGIN, '--out', rollback)
+  writeFileSync(join(rollback, 'ORIGIN'), 'https://board.founds.dev\n')
+  const fromOld = run(rollback, NEXT)
+  check('a copy whose ORIGIN is the old host stamps', fromOld.status === 0, fromOld.stderr)
+  const frozenOld = spawnSync('sh', [join(repo, 'test', 'legacy-frozen.sh'), rollback], { encoding: 'utf8' })
+  check('...and leaves the frozen myboard marketplace, which names that host, as it was', frozenOld.status === 0, frozenOld.stdout)
 
   /* ── and back: byte for byte ── */
   const back = run(copy, ORIGIN)

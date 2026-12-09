@@ -1,4 +1,4 @@
-/* The JSON editor of MyBoard: the part shared by the node and osascript backends of install.sh
+/* The JSON editor of Board: the part shared by the node and osascript backends of install.sh
    (installer/json/node.js and jxa.js add the file I/O). installer/json/engine.py is the same
    editor in Python. build.mjs embeds them in install.sh, so they hold no single quote.
 
@@ -11,15 +11,15 @@
                                  RECORD less those ops
    or "error REASON". OUT ("-" for none) is written only on "changed"; install.sh renames it
    over FILE. The record so far and the NAME=VALUE pairs come from io.input(), which reads them
-   from the environment (MYBOARD_JSON_RECORD, "-" for none, and MYBOARD_JSON_VAR_<NAME>), never
+   from the environment (BOARD_JSON_RECORD, "-" for none, and BOARD_JSON_VAR_<NAME>), never
    from argv, where ps would show anyone the token they can hold.
-   RECORD is {"ops": [...]}, what MyBoard wrote, so unmerge can take exactly that back:
-     mkobj / mkarr PATH         an object or array MyBoard created (removed once empty)
-     add PATH VALUE             a value MyBoard added
-     set PATH BEFORE VALUE      a value MyBoard replaced (BEFORE goes back)
-     item PATH MATCH VALUE      an array item MyBoard added
-     item-set PATH MATCH BEFORE VALUE   an array item MyBoard replaced in place
-   A value goes back or away only while it still equals what MyBoard wrote; anything changed
+   RECORD is {"ops": [...]}, what Board wrote, so unmerge can take exactly that back:
+     mkobj / mkarr PATH         an object or array Board created (removed once empty)
+     add PATH VALUE             a value Board added
+     set PATH BEFORE VALUE      a value Board replaced (BEFORE goes back)
+     item PATH MATCH VALUE      an array item Board added
+     item-set PATH MATCH BEFORE VALUE   an array item Board replaced in place
+   A value goes back or away only while it still equals what Board wrote; anything changed
    since is left alone and reported as kept.
 
    The template is JSON. {{NAME}} in its strings is replaced by NAME=VALUE after parsing, so a
@@ -183,7 +183,7 @@ function merge(base, template, path, ops) {
         base[key] = isObject(t) ? {} : [];
         if (!findOp(ops, ["mkobj", "mkarr"], p)) ops.push({ op: isObject(t) ? "mkobj" : "mkarr", path: p });
       } else if (kindOf(base[key]) !== want) {
-        throw new Refusal(where(p) + " is " + kindOf(base[key]) + " in the file, where MyBoard needs " + want);
+        throw new Refusal(where(p) + " is " + kindOf(base[key]) + " in the file, where Board needs " + want);
       }
       if (isObject(t)) merge(base[key], t, p, ops);
       else t.forEach(function (item) { mergeItem(base[key], item, p, ops); });
@@ -196,7 +196,7 @@ function merge(base, template, path, ops) {
       else ops.push({ op: "add", path: p, value: t });
     } else if (!same(base[key], t)) {
       if (isObject(base[key]) || Array.isArray(base[key])) {
-        throw new Refusal(where(p) + " is " + kindOf(base[key]) + " in the file, where MyBoard writes " + kindOf(t));
+        throw new Refusal(where(p) + " is " + kindOf(base[key]) + " in the file, where Board writes " + kindOf(t));
       }
       if (mine) mine.value = t;
       else ops.push({ op: "set", path: p, before: base[key], value: t });

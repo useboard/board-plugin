@@ -1,5 +1,5 @@
 #!/bin/sh
-# MyBoard hook client, for apps whose hooks run a command (Cursor, Hermes, Gemini CLI). Claude
+# Board hook client, for apps whose hooks run a command (Cursor, Hermes, Gemini CLI). Claude
 # Code and Codex do not need it: their plugins call the board over MCP.
 #
 #   hook.sh <event> <client> < payload
@@ -16,13 +16,19 @@
 # HUP, stopping curl first: a broken board must never break the app. A problem is reported in one
 # line on stderr, never with the token.
 #
-# The origin and token come from ${MYBOARD_HOME:-~/.myboard}/credentials, which install.sh
-# writes: {"origin":"https://…","token":"fb_…"}. MYBOARD_ORIGIN overrides the origin only.
+# The origin and token come from ${BOARD_HOME:-~/.board}/credentials, which install.sh
+# writes: {"origin":"https://…","token":"fb_…"}. BOARD_ORIGIN overrides the origin only. A
+# MYBOARD_HOME still set in an app's hook command from an older install is honoured when
+# BOARD_HOME is not.
+#
+# Every POST carries x-board-client: CLIENT_VERSION, which tells the board this hook is the Board
+# one, so it answers in Board's words. validate.mjs keeps CLIENT_VERSION equal to package.json's.
 # The token reaches curl on its stdin, as a config line (-K -), so it is never on curl's command
 # line, where ps would show it, and never in a file; curl -q keeps ~/.curlrc out of it.
 
 LC_ALL=C
 export LC_ALL
+CLIENT_VERSION='1.1.0'
 ANSWERED=0
 CURL_PID=
 case ${1:-}:${2:-} in
@@ -33,7 +39,7 @@ esac
 # reply_empty [WHY]: answer FALLBACK, unless an answer was printed already, and exit 0. A curl
 # still running is stopped first, so a TERM never leaves one behind.
 reply_empty() {
-  [ -z "${1:-}" ] || printf '%s\n' "myboard hook: $1" >&2
+  [ -z "${1:-}" ] || printf '%s\n' "board hook: $1" >&2
   if [ -n "$CURL_PID" ]; then
     kill "$CURL_PID" 2> /dev/null
     wait "$CURL_PID" 2> /dev/null # without 2> dash reports the kill: "Terminated: 15"
@@ -71,8 +77,8 @@ esac
 [ "${#payload}" -le "$MAX_BYTES" ] || reply_empty "payload over $MAX_LABEL, not sent"
 [ -n "$payload" ] || payload='{}'
 
-[ -n "${HOME:-}${MYBOARD_HOME:-}" ] || reply_empty "neither HOME nor MYBOARD_HOME is set"
-dir=${MYBOARD_HOME:-$HOME/.myboard}
+[ -n "${HOME:-}${BOARD_HOME:-}${MYBOARD_HOME:-}" ] || reply_empty "neither HOME nor BOARD_HOME is set"
+dir=${BOARD_HOME:-${MYBOARD_HOME:-$HOME/.board}}
 case $dir in
   '~') dir=$HOME ;;
   '~/'*) dir=$HOME/${dir#'~/'} ;;
@@ -88,7 +94,7 @@ token=$(field token)
 case $token in
   '' | *[!A-Za-z0-9._~+/=-]*) reply_empty "no usable token in $file" ;;
 esac
-origin=${MYBOARD_ORIGIN:-$(field origin)}
+origin=${BOARD_ORIGIN:-$(field origin)}
 origin=${origin%/}
 case $origin in
   http://?* | https://?*) ;;
@@ -100,7 +106,7 @@ esac
 command -v curl > /dev/null 2>&1 || reply_empty "curl is not installed"
 
 umask 077
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/myboard-hook.XXXXXX" 2> /dev/null) || reply_empty "cannot create a temporary directory"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/board-hook.XXXXXX" 2> /dev/null) || reply_empty "cannot create a temporary directory"
 trap 'rm -rf "$tmp"' EXIT
 printf '%s' "$payload" > "$tmp/payload" || reply_empty "cannot write the payload to $tmp"
 
@@ -108,7 +114,7 @@ printf '%s' "$payload" > "$tmp/payload" || reply_empty "cannot write the payload
 # command in the foreground has ended, but `wait` gives way to it at once.
 printf 'header = "authorization: Bearer %s"\n' "$token" |
   curl -q -sS --connect-timeout 2 --max-time "$MAX_TIME" -K - -X POST \
-    -H 'content-type: application/json' --data-binary @"$tmp/payload" -o "$tmp/body" -w '%{http_code}' \
+    -H 'content-type: application/json' -H "x-board-client: $CLIENT_VERSION" --data-binary @"$tmp/payload" -o "$tmp/body" -w '%{http_code}' \
     "$origin/api/agents/hook?event=$1&client=$2" > "$tmp/status" 2> "$tmp/error" &
 CURL_PID=$!
 wait "$CURL_PID"

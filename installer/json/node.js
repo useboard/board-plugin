@@ -14,11 +14,11 @@ var io = {
     fs.chmodSync(out, mode);
   },
   input: function () {
-    var vars = {}, prefix = "MYBOARD_JSON_VAR_";
+    var vars = {}, prefix = "BOARD_JSON_VAR_";
     Object.keys(process.env).forEach(function (k) {
       if (k.indexOf(prefix) === 0) vars[k.slice(prefix.length)] = process.env[k];
     });
-    return { record: process.env.MYBOARD_JSON_RECORD || "-", vars: vars };
+    return { record: process.env.BOARD_JSON_RECORD || "-", vars: vars };
   }
 };
 process.stdout.write(engine(process.argv.slice(1), io) + "\n");

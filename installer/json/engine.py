@@ -128,7 +128,7 @@ def merge(base, template, path, ops):
                 if not find_op(ops, ("mkobj", "mkarr"), p):
                     ops.append({"op": "mkobj" if isinstance(t, dict) else "mkarr", "path": p})
             elif kind(base[key]) != want:
-                raise Refusal("%s is %s in the file, where MyBoard needs %s" % (where(p), kind(base[key]), want))
+                raise Refusal("%s is %s in the file, where Board needs %s" % (where(p), kind(base[key]), want))
             if isinstance(t, dict):
                 merge(base[key], t, p, ops)
             else:
@@ -142,7 +142,7 @@ def merge(base, template, path, ops):
             else: ops.append({"op": "add", "path": p, "value": t})
         elif not same(base[key], t):
             if isinstance(base[key], (dict, list)):
-                raise Refusal("%s is %s in the file, where MyBoard writes %s" % (where(p), kind(base[key]), kind(t)))
+                raise Refusal("%s is %s in the file, where Board writes %s" % (where(p), kind(base[key]), kind(t)))
             if mine: mine["value"] = t
             else: ops.append({"op": "set", "path": p, "before": base[key], "value": t})
             base[key] = t
@@ -209,9 +209,9 @@ def engine(args):
         raise Refusal("its top level is %s, not an object" % kind(root))
     start = canon(root)
     lines = []
-    record_text = os.environ.get("MYBOARD_JSON_RECORD") or "-"
+    record_text = os.environ.get("BOARD_JSON_RECORD") or "-"
     if mode == "merge":
-        prefix = "MYBOARD_JSON_VAR_"
+        prefix = "BOARD_JSON_VAR_"
         names = dict((k[len(prefix):], v) for k, v in os.environ.items() if k.startswith(prefix))
         template = substitute(json.loads(args[3]), names)
         if not isinstance(template, dict):

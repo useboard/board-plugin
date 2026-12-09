@@ -1,0 +1,22 @@
+# The legacy myboard surface, frozen at 990ae6e: every installed myboard@myboard and
+# myboard-local@myboard plugin updates from these bytes. test/legacy-frozen.sh fails on any change.
+3f0faf0325990a8742a12741b40284063f7211cc3d3e7b59da0db82c3af09e5b  .agents/plugins/marketplace.json
+cc76dbf158069f40082fbe66645426e70fffad96b179e50c90d73a86d6f44cc8  .claude-plugin/marketplace.json
+a3616bdc2b301c12bc5e1921d3a59b0abff4fc29f339475a207250972a8df3c5  codex/myboard-local/.codex-plugin/plugin.json
+4595e5f4dc9764efa98f9b62c96b779e2fc187bc7b0ad402f8c40bd070effa01  codex/myboard-local/.mcp.json
+ec26d8d574c9d9bc797c7ab237d0654d2b50be34d51fc4346707955a274d2793  codex/myboard-local/hooks/hooks.json
+fc9d7a2a12de5ef88691b9b6ad1d47c4a981d99a3bcd6966b0462d07f74b5c44  codex/myboard-local/skills/myboard/SKILL.md
+7bbb10ad408ef2202233db49a7792580f77b9b353651e63a02cb2dc06e85dc53  codex/myboard/.codex-plugin/plugin.json
+33bc3f3cf9629ecd80a7cb4d848ca1e1f439aee59305d1c72b256b977332eefb  codex/myboard/.mcp.json
+359ced8092d7b5b0ef28a8279cc2be68e29f903fce1887558409d92206fa6150  codex/myboard/hooks/hooks.json
+fc9d7a2a12de5ef88691b9b6ad1d47c4a981d99a3bcd6966b0462d07f74b5c44  codex/myboard/skills/myboard/SKILL.md
+3b25889c5c717ec6660a2d083add6f0c6c19fe64f2c6e1baf778be611ead7269  plugins/myboard-local/.claude-plugin/plugin.json
+7be070cd23970604331a50900cbe82d218601b57e5d73443ffa66f9489048270  plugins/myboard-local/.mcp.json
+5e7752ec97835d46e73b95ed4825cc194031d6cc90089304c15f7c2f9aa280df  plugins/myboard-local/hooks/hooks.json
+0a3962197e22459fbd0bcf61d97faf95c89c2ca018f124c6ca4fa54a6747d725  plugins/myboard-local/scripts/token.sh
+fc9d7a2a12de5ef88691b9b6ad1d47c4a981d99a3bcd6966b0462d07f74b5c44  plugins/myboard-local/skills/myboard/SKILL.md
+04e620b350fdd868acf225904cc6ff0e71c169fcd6efa2a41fbce469d989f6b0  plugins/myboard/.claude-plugin/plugin.json
+485a8a10c334233188ecd10526dedfbe14b442187124b2f2c9465574a56dbb25  plugins/myboard/.mcp.json
+0077cb888f06f43037bc392d1ce960eccfa4703e26ea25b4eb24f23ec0373c9d  plugins/myboard/hooks/hooks.json
+fc9d7a2a12de5ef88691b9b6ad1d47c4a981d99a3bcd6966b0462d07f74b5c44  plugins/myboard/skills/myboard/SKILL.md
+fc9d7a2a12de5ef88691b9b6ad1d47c4a981d99a3bcd6966b0462d07f74b5c44  shared/skills/myboard/SKILL.md

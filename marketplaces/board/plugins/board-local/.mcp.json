@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "board": {
+      "type": "http",
+      "url": "http://127.0.0.1:4137/api/mcp",
+      "headers": {
+        "x-board-client": "1.1.0",
+        "x-board-entrypoint": "${CLAUDE_CODE_ENTRYPOINT:-}"
+      },
+      "headersHelper": "\"${CLAUDE_PLUGIN_ROOT}/scripts/token.sh\""
+    }
+  }
+}

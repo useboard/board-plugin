@@ -1,0 +1,60 @@
+{
+  "description": "Board: UserPromptSubmit captures the request in the folder's project; PostToolUse after apply_patch gives a record file written inside a board its activity line; Stop reminds about requests still open and writes the turn's journal entry.",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "board",
+            "tool": "board_capture",
+            "input": {
+              "prompt": "${prompt}",
+              "session_id": "${session_id}",
+              "cwd": "${cwd}",
+              "client": "codex"
+            },
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "board",
+            "tool": "board_tool",
+            "input": {
+              "tool": "${tool_name}",
+              "patch": "${tool_input.command}",
+              "session_id": "${session_id}",
+              "cwd": "${cwd}",
+              "client": "codex"
+            },
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "board",
+            "tool": "board_stop",
+            "input": {
+              "session_id": "${session_id}",
+              "stop_hook_active": "${stop_hook_active}",
+              "client": "codex"
+            },
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
