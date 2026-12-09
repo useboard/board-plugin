@@ -393,7 +393,15 @@ case "$*" in
     grep -q "^$name$T" "$S/marketplaces" || printf '%s\t%s\t%s\n' "$name" "$src" "$where" >> "$S/marketplaces"
     echo "added marketplace $name" ;;
   "plugin marketplace update "*) echo "updated marketplace $4" ;;
-  "plugin marketplace remove "*" --scope user") keep "$4" "" "$S/marketplaces"; echo "removed marketplace $4" ;;
+  "plugin marketplace remove "*" --scope user")
+    keep "$4" "" "$S/marketplaces"
+    # As Claude Code 2.1.245 does, the marketplace's extraKnownMarketplaces entry in the user's
+    # settings goes with it (an entry on one line of its own, as the seeds write it).
+    if [ -f "$HOME/.claude/settings.json" ]; then
+      grep -v "^    \"$4\": {\"source\"" "$HOME/.claude/settings.json" > "$S/settings.t"
+      cat "$S/settings.t" > "$HOME/.claude/settings.json"
+    fi
+    echo "removed marketplace $4" ;;
   "plugin install "*" --scope user") keep "$3" user "$S/plugins"; printf '%s\tuser\ttrue\n' "$3" >> "$S/plugins"; echo "installed $3" ;;
   "plugin enable "*" --scope user") setenabled "$3" true; echo "enabled $3" ;;
   "plugin disable "*" --scope user") setenabled "$3" false; echo "disabled $3" ;;
@@ -581,7 +589,7 @@ EOF
 chmod +x "$STUBS/claude" "$STUBS/codex" "$STUBS/hermes"
 
 # inst NAME ARGS...: run install.sh against fake home homes/NAME (or $IHOME), with the stubs on
-# PATH (or $IPATH)
+# PATH (or $IPATH), and MYBOARD_HOME set to $IMYBOARD_HOME when that is set
 inst() {
   iname=$1
   shift
@@ -589,6 +597,7 @@ inst() {
   mkdir -p "$ihome"
   env -i PATH="${IPATH:-$STUBS:/usr/bin:/bin:/usr/sbin:/sbin}" HOME="$ihome" \
     STUB_LOG="$RUN/stub-$iname.log" STUB_STATE="$RUN/stub-$iname" ${TTY_ANSWER:+BOARD_TTY="$TTY_ANSWER"} \
+    ${IMYBOARD_HOME:+MYBOARD_HOME="$IMYBOARD_HOME"} \
     BOARD_LOCAL_HEALTH="${IHEALTH:-http://127.0.0.1:$PORT/health/board}" \
     "$ISH" "${IINSTALL:-$INSTALL}" "$@" > "$RUN/i.out" 2>&1
   CODE=$?
@@ -691,6 +700,16 @@ inst conflict --yes --marketplace "$MKT" --only claude-code
 check "a board marketplace from another source: it stops and says so, changing nothing" \
   sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "someone/fork" && ! grep -q -E "marketplace add|plugin install" "$3"' sh "$CODE" "$OUT" "$RUN/stub-conflict.log"
 
+# A git source of this repo gives the marketplace at its root, the frozen old one, not board.
+inst cc-gitsrc --yes --token "$TOKEN" --marketplace someone/board-plugin --only claude-code
+check "a git source with no marketplace named board: refused, saying to give marketplaces/board, the marketplace it added removed, nothing recorded" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "marketplaces/board" && [ ! -s "$3/marketplaces" ] && ! grep -q claude-marketplace "$4/.board/installed" && ! grep -q "plugin install" "$5"' \
+  sh "$CODE" "$OUT" "$RUN/stub-cc-gitsrc" "$RUN/homes/cc-gitsrc" "$RUN/stub-cc-gitsrc.log"
+seed cc-gitkeep marketplaces "myboard${TAB}github${TAB}someone/board-plugin"
+inst cc-gitkeep --yes --token "$TOKEN" --marketplace someone/board-plugin --only claude-code
+check "... and one that was there before it ran is kept" \
+  sh -c '[ "$1" -ne 0 ] && grep -q "^myboard${2}github" "$3/marketplaces"' sh "$CODE" "$TAB" "$RUN/stub-cc-gitkeep"
+
 inst local --yes --local --token "$TOKEN" --marketplace "$MKT" --only claude-code
 check "local: claude got plugin install board-local@board --scope user" \
   test "$(lines "$RUN/stub-local.log" "claude plugin install board-local@board --scope user")" = 1
@@ -790,8 +809,9 @@ check "codex uninstall: plugin remove, then marketplace remove" \
   sh "$RUN/stub-codex.log"
 check "codex uninstall: Codex is back as it was" sh -c '[ ! -s "$1/codex-plugins" ] && [ ! -s "$1/codex-markets" ]' sh "$RUN/stub-codex"
 
-seed codex-git codex-markets "board${TAB}git${TAB}https://github.com/Founds-ai/board-plugin.git"
-inst codex-git --yes --token "$TOKEN" --marketplace Founds-ai/board-plugin --only codex
+# A repo whose root holds Board's marketplace (this repo's root holds the old one: see below)
+seed codex-git codex-markets "board${TAB}git${TAB}https://github.com/someone/board-at-root.git"
+inst codex-git --yes --token "$TOKEN" --marketplace someone/board-at-root --only codex
 check "codex: the same marketplace from GitHub is upgraded, not added again" \
   sh -c '[ "$(grep -c -x -F "codex plugin marketplace upgrade board" "$1")" = 1 ] && ! grep -q "marketplace add" "$1" && grep -q -x -F "codex plugin add board@board" "$1"' \
   sh "$RUN/stub-codex-git.log"
@@ -803,6 +823,16 @@ seed codex-fork codex-markets "board${TAB}git${TAB}https://github.com/someone/fo
 inst codex-fork --yes --token "$TOKEN" --marketplace "$MKT" --only codex
 check "codex: a board marketplace from another source: stops, names it, adds nothing" \
   sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "someone/fork" && ! grep -q -E "marketplace add|plugin add" "$3"' sh "$CODE" "$OUT" "$RUN/stub-codex-fork.log"
+
+# A git source of this repo gives the marketplace at its root, the frozen old one, not board.
+inst cx-gitsrc --yes --token "$TOKEN" --marketplace someone/board-plugin --only codex
+check "codex: a git source with no marketplace named board: refused, saying to give marketplaces/board, the marketplace it added removed, nothing recorded" \
+  sh -c '[ "$1" -ne 0 ] && printf "%s" "$2" | grep -q "marketplaces/board" && [ ! -s "$3/codex-markets" ] && ! grep -q codex-marketplace "$4/.board/installed" && ! grep -q "plugin add" "$5"' \
+  sh "$CODE" "$OUT" "$RUN/stub-cx-gitsrc" "$RUN/homes/cx-gitsrc" "$RUN/stub-cx-gitsrc.log"
+seed cx-gitkeep codex-markets "myboard${TAB}git${TAB}https://github.com/someone/board-plugin.git"
+inst cx-gitkeep --yes --token "$TOKEN" --marketplace someone/board-plugin --only codex
+check "... and one that was there before it ran is kept" \
+  sh -c '[ "$1" -ne 0 ] && grep -q "^myboard${2}git" "$3/codex-markets"' sh "$CODE" "$TAB" "$RUN/stub-cx-gitkeep"
 
 seed codex-old codex-version "0.148.2"
 inst codex-old --yes --token "$TOKEN" --marketplace "$MKT" --only codex
@@ -1838,8 +1868,8 @@ if git -C "$REPO" show 990ae6e:install.sh > "$OLDINST" 2> /dev/null; then
     sh -c 'grep -q -x -F "claude plugin marketplace add https://app.useboard.dev/plugin/board/marketplace.json --scope user" "$1" && grep -q -x -F "board@board${3}user${3}true" "$2/plugins" && ! grep -q "^myboard" "$2/plugins" && ! grep -q "^myboard" "$2/marketplaces"' \
     sh "$RUN/stub-migrate.log" "$RUN/stub-migrate" "$TAB"
   check "... no old and new Claude Code plugin both enabled" sh -c '[ "$(grep -c "${2}user${2}true$" "$1/plugins")" = 1 ]' sh "$RUN/stub-migrate" "$TAB"
-  check "... the allow rules name the new tools, the rest of settings.json as it was" \
-    jtrue "$MH/.claude/settings.json" "JSON.stringify(d.permissions.allow) === JSON.stringify(['mcp__plugin_board_board__board_write', 'mcp__plugin_board-local_board__board_move', 'Bash(ls)']) && d.extraKnownMarketplaces.myboard.source.repo === 'Founds-ai/myboard-plugin'"
+  check "... the allow rules name the new tools, and settings.json still parses once Claude Code drops the old marketplace's entry" \
+    jtrue "$MH/.claude/settings.json" "JSON.stringify(d.permissions.allow) === JSON.stringify(['mcp__plugin_board_board__board_write', 'mcp__plugin_board-local_board__board_move', 'Bash(ls)']) && !('myboard' in d.extraKnownMarketplaces)"
   check "... Codex: through its config by default, [mcp_servers.board] sending x-board-client; the old plugin, marketplace and table gone" \
     sh -c 'grep -q -x -F "[mcp_servers.board]" "$1/.codex/config.toml" && grep -q -x -F "http_headers.x-board-client = \"$4\"" "$1/.codex/config.toml" && ! grep -q myboard "$1/.codex/config.toml" && ! grep -q "^myboard" "$2/codex-plugins" "$2/codex-markets" && ! grep -q "codex plugin marketplace add" "$3"' \
     sh "$MH" "$RUN/stub-migrate" "$RUN/stub-migrate.log" "$VERSION"
@@ -1879,6 +1909,46 @@ if git -C "$REPO" show 990ae6e:install.sh > "$OLDINST" 2> /dev/null; then
   check "... ~/.myboard/hook.sh hands over to ~/.board/hook.sh, and its credentials link to Board's" \
     sh -c 'grep -q "exec /bin/sh .*/.board/hook.sh" "$1/.myboard/hook.sh" && [ -x "$1/.myboard/hook.sh" ] && [ "$(readlink "$1/.myboard/credentials")" = "$1/.board/credentials" ]' sh "$UH"
   check "... and the old Cursor hooks are taken back by the old record" sh -c '! grep -q myboard "$1/.cursor/hooks.json"' sh "$UH"
+
+  # With MYBOARD_HOME the old record is in Board's own folder, set aside by the first run. A run
+  # for one app at a time must still find it there, or the other app keeps the old setup beside
+  # Board's and every prompt is captured twice.
+  for mbo in cursor,gemini gemini,cursor; do
+    MBN=mbhome-$(printf '%s' "$mbo" | tr , -)
+    MBH=$RUN/homes/$MBN
+    mkdir -p "$MBH/.cursor" "$MBH/.gemini/extensions"
+    IMYBOARD_HOME=$MBH/mb
+    IINSTALL=$OLDINST
+    inst "$MBN" --yes --token "$TOKEN" --only cursor,gemini
+    IINSTALL=
+    inst "$MBN" --yes --only "${mbo%,*}"
+    inst "$MBN" --yes --only "${mbo#*,}"
+    IMYBOARD_HOME=
+    check "MYBOARD_HOME, one app a run ($mbo): no old Gemini extension or Cursor setup beside Board's, and the old record is used up" \
+      sh -c '[ "$2" -eq 0 ] && [ -d "$1/.gemini/extensions/board" ] && [ ! -e "$1/.gemini/extensions/myboard" ] && ! grep -q myboard "$1/.cursor/mcp.json" "$1/.cursor/hooks.json" && [ ! -e "$1/.cursor/rules/myboard.mdc" ] && [ ! -e "$1/.cursor/skills/myboard" ] && [ ! -e "$1/mb/installed.old" ]' \
+      sh "$MBH" "$CODE"
+  done
+
+  # A takeback that fails leaves that app on the old install: Board is not connected beside it.
+  IINSTALL=$OLDINST
+  inst takeback-fails --yes --token "$TOKEN" --only claude-code,codex
+  IINSTALL=
+  seed takeback-fails fail-once "plugin uninstall myboard@myboard"
+  inst takeback-fails --yes --only claude-code
+  check "the old Claude Code plugin cannot be taken back: the run fails, and board@board is not installed beside it" \
+    sh -c '[ "$1" -ne 0 ] && grep -q "^myboard@myboard${3}user${3}true" "$2/plugins" && ! grep -q "^board@board" "$2/plugins"' sh "$CODE" "$RUN/stub-takeback-fails" "$TAB"
+  inst takeback-fails --yes --only claude-code
+  check "... the next run takes it back, then installs board@board" \
+    sh -c '[ "$1" -eq 0 ] && ! grep -q "^myboard" "$2/plugins" && grep -q "^board@board${3}user${3}true" "$2/plugins"' sh "$CODE" "$RUN/stub-takeback-fails" "$TAB"
+  seed takeback-fails fail-once "plugin remove myboard@myboard"
+  inst takeback-fails --yes --only codex
+  check "the old Codex plugin cannot be taken back: the run fails, and Board's server is not added beside it" \
+    sh -c '[ "$1" -ne 0 ] && grep -q "^myboard@myboard" "$2/codex-plugins" && ! grep -q -s -x -F "[mcp_servers.board]" "$3/.codex/config.toml"' \
+    sh "$CODE" "$RUN/stub-takeback-fails" "$RUN/homes/takeback-fails"
+  inst takeback-fails --yes --only codex
+  check "... the next run takes it back, then connects Codex" \
+    sh -c '[ "$1" -eq 0 ] && ! grep -q "^myboard" "$2/codex-plugins" && grep -q -x -F "[mcp_servers.board]" "$3/.codex/config.toml"' \
+    sh "$CODE" "$RUN/stub-takeback-fails" "$RUN/homes/takeback-fails"
 else
   fail "git show 990ae6e:install.sh (needs the repo's history)"
 fi

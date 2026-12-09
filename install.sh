@@ -12,10 +12,12 @@
 #   --origin URL       the board, scheme://host[:port]. Default: the board this file came from.
 #   --local            the board in the Board Mac app (http://127.0.0.1:4137), and the
 #                      board-local plugin for Claude Code; refused until the app is a Board one
-#   --marketplace SRC  where Claude Code and Codex find the plugins: a git source, or a folder (a
-#                      clone's marketplaces/board/). Default: Claude Code takes the marketplace the
-#                      board serves at /plugin/board/marketplace.json, and Codex is connected
-#                      without a plugin (its MCP server, hooks and skill in its config)
+#   --marketplace SRC  where Claude Code and Codex find the plugins: a folder (a clone's
+#                      marketplaces/board/); a source with no marketplace named board, as a git
+#                      source of this repo is (its root holds the old plugins), is refused.
+#                      Default: Claude Code takes the marketplace the board serves at
+#                      /plugin/board/marketplace.json, and Codex is connected without a plugin
+#                      (its MCP server, hooks and skill in its config)
 #   --only APPS        comma-separated, from: claude-code,codex,cursor,hermes,gemini,antigravity
 #   --dry-run          print every action, change nothing
 #   --uninstall        take back what this installer added (see below)
@@ -34,7 +36,8 @@
 # Board's settings were all that changed (and takes out only Board's keys otherwise), and does
 # the same for Hermes's config.yaml, which it removes when Hermes made it for Board; the copy stays.
 # An install made before the rename (~/.myboard, the myboard plugins) is taken back by its own
-# record once the new one is in (migrate_legacy).
+# record, each app's part just before that app is connected (legacy_takeback); an app whose part
+# cannot all be taken back is not connected.
 # With BOARD_INSTALL_LIB=1 it only defines its functions (for tests).
 set -uf
 
@@ -48,7 +51,7 @@ PLUGIN_ORIGIN='https://app.useboard.dev'
 HOSTED_ORIGINS='https://app.useboard.dev https://board.founds.dev'
 LOCAL_ORIGIN='http://127.0.0.1:4137'
 MARKETPLACE_NAME=board
-# The server name Board writes under. migrate_legacy sets it to the name an install from before
+# The server name Board writes under. legacy_takeback sets it to the name an install from before
 # the rename wrote, while it takes that install back.
 SERVER=board
 # Sent as x-board-client by every config this installer writes, so the board answers in Board's
@@ -2239,6 +2242,40 @@ served_marketplace() {
 	[ "$(curl -q -s -o /dev/null --connect-timeout 5 --max-time 10 -w '%{http_code}' "$1" 2> /dev/null)" != 404 ]
 }
 
+# market_names APP: the names of APP's (claude or codex) marketplaces, one a line; fails when
+# APP could not say
+market_names() {
+	case $1 in
+		claude) mn_json=$(claude_cli plugin marketplace list --json 2> /dev/null) || return 1 ;;
+		codex) mn_json=$(codex_cli plugin marketplace list --json 2> /dev/null) || return 1 ;;
+	esac
+	case $1 in
+		claude) printf '%s' "$mn_json" | json_rows '' name ;;
+		codex) printf '%s' "$mn_json" | json_rows marketplaces name ;;
+	esac
+}
+
+# market_added APP KIND BEFORE: did adding the marketplace source give APP one named
+# MARKETPLACE_NAME? A git source of this repo does not: its root is the old install's marketplace,
+# kept as it was for the old plugins. A marketplace the add brought in under another name, absent
+# from BEFORE (market_names before the add, or US when APP could not say: then nothing is
+# removed), is removed again, and the record line KIND (the add's) goes, so nothing is left that
+# --uninstall would not take back.
+market_added() {
+	[ "$DRY_RUN" = 0 ] || return 0
+	ma_now=$(market_names "$1") || return 0
+	printf '%s\n' "$ma_now" | grep -q -x -F -- "$MARKETPLACE_NAME" && return 0
+	[ "$3" = "$US" ] || printf '%s\n' "$ma_now" | while IFS= read -r ma_name; do
+		[ -n "$ma_name" ] && ! printf '%s\n' "$3" | grep -q -x -F -- "$ma_name" || continue
+		case $1 in
+			claude) claude_cli plugin marketplace remove "$ma_name" --scope user > /dev/null 2>&1 ;;
+			codex) codex_cli plugin marketplace remove "$ma_name" > /dev/null 2>&1 ;;
+		esac
+	done
+	record_drop "$2" "$MARKETPLACE_NAME"
+	return 1
+}
+
 install_claude_code() {
 	cc_plugin=board
 	cc_other=board-local
@@ -2256,9 +2293,15 @@ install_claude_code() {
 		return 1
 	fi
 	if [ -z "$cc_market" ]; then
+		cc_before=$(market_names claude) || cc_before=$US
 		if ! act_recorded claude-code claude-marketplace "$MARKETPLACE_NAME" - - -- \
 			"claude plugin marketplace add $cc_source --scope user" claude_cli plugin marketplace add "$cc_source" --scope user; then
 			row claude-code yes "plugin $cc_id" "failed to add the marketplace"
+			return 1
+		fi
+		if ! market_added claude claude-marketplace "$cc_before"; then
+			row claude-code yes "plugin $cc_id" "stopped: no Board marketplace there"
+			next_step "$cc_source holds no marketplace named $MARKETPLACE_NAME (a clone's root holds the old plugins). Give --marketplace <clone>/marketplaces/board, or leave --marketplace out."
 			return 1
 		fi
 	elif same_marketplace "$cc_source" "$cc_market"; then
@@ -2450,9 +2493,15 @@ install_codex() {
 		return 1
 	fi
 	if [ -z "$cx_market" ]; then
+		cx_before=$(market_names codex) || cx_before=$US
 		act_recorded codex codex-marketplace "$MARKETPLACE_NAME" - - -- \
 			"codex plugin marketplace add $cx_source" codex_cli plugin marketplace add "$cx_source" || {
 			row codex yes "plugin $cx_id" "failed to add the marketplace"
+			return 1
+		}
+		market_added codex codex-marketplace "$cx_before" || {
+			row codex yes "plugin $cx_id" "stopped: no Board marketplace there"
+			next_step "$cx_source holds no marketplace named $MARKETPLACE_NAME (a clone's root holds the old plugins). Give --marketplace <clone>/marketplaces/board."
 			return 1
 		}
 	elif [ "$(printf '%s' "$cx_market" | cut -f 2)" = git ]; then
@@ -3451,7 +3500,7 @@ usage: sh install.sh [--token-file PATH | --token TOKEN] [--origin URL | --local
                      with neither, on a terminal, it asks for the token without echoing it
   --origin URL       the board, scheme://host[:port]
   --local            the board in the Board Mac app, and the board-local plugin
-  --marketplace SRC  where Claude Code and Codex find the plugins: a git source or a folder
+  --marketplace SRC  where Claude Code and Codex find the plugins: a clone's marketplaces/board
                      (default: Claude Code takes the marketplace the board serves, and Codex
                      is connected through its config, with no plugin)
   --only APPS        comma-separated: claude-code,codex,cursor,hermes,gemini,antigravity
@@ -3695,19 +3744,22 @@ legacy_preflight() {
 }
 
 # legacy_set_aside: find the old install's record. In Board's own folder (an old MYBOARD_HOME, now
-# Board's too) it is moved out of the way first, so Board's record starts clean.
+# Board's too) it is moved out of the way first, to installed.old, so Board's record starts clean;
+# a later run (one app at a time, or after an interrupt) finds what is left of it there.
 legacy_set_aside() {
 	if [ "$OLD_HOME" != "$MB_HOME" ]; then
 		! record_is_legacy "$OLD_HOME/installed" || LEGACY_RECORD=$OLD_HOME/installed
 		return 0
 	fi
+	[ ! -f "$MANIFEST.old" ] || LEGACY_RECORD=$MANIFEST.old
 	record_is_legacy "$MANIFEST" || return 0
 	if [ "$DRY_RUN" = 1 ]; then
 		LEGACY_RECORD=$MANIFEST
 		return 0
 	fi
+	# An old installer run since adds to what is set aside, not over it.
 	LEGACY_RECORD=$MANIFEST.old
-	mv -f "$MANIFEST" "$LEGACY_RECORD" || die "could not move the old install's record aside"
+	(umask 077 && cat "$MANIFEST" >> "$LEGACY_RECORD") && rm -f "$MANIFEST" || die "could not move the old install's record aside"
 }
 
 # legacy_quiet: the old install's paths and names, cut out of what a person reads
@@ -3959,7 +4011,15 @@ main_install() {
 			row "$mi_app" - - "not selected"
 		elif "detect_$mi_fn"; then
 			say "$mi_app"
-			legacy_takeback "$mi_app" || FAILED=1
+			# What the old install could not take back (its plugin, say) still captures every
+			# prompt: Board connected beside it would capture each a second time.
+			if ! legacy_takeback "$mi_app"; then
+				row "$mi_app" yes - "stopped: the old install is not all taken back"
+				next_step "$mi_app still has part of the old install (see above), so Board was not connected beside it. Fix what is said above, then run this again."
+				FAILED=1
+				FAILED_APPS="$FAILED_APPS $mi_app"
+				continue
+			fi
 			"install_$mi_fn" || {
 				FAILED=1
 				FAILED_APPS="$FAILED_APPS $mi_app"
