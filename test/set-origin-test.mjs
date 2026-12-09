@@ -64,6 +64,15 @@ try {
   const frozen = spawnSync('sh', [join(repo, 'test', 'legacy-frozen.sh'), copy], { encoding: 'utf8' })
   check('...and the frozen myboard marketplace is not touched', frozen.status === 0, frozen.stdout)
 
+  /* ── a copy stamped from the old host: the frozen plugins name it, so this is the stamp that could reach them ── */
+  const rollback = join(base, 'rollback')
+  run(repo, ORIGIN, '--out', rollback)
+  writeFileSync(join(rollback, 'ORIGIN'), 'https://board.founds.dev\n')
+  const fromOld = run(rollback, NEXT)
+  check('a copy whose ORIGIN is the old host stamps', fromOld.status === 0, fromOld.stderr)
+  const frozenOld = spawnSync('sh', [join(repo, 'test', 'legacy-frozen.sh'), rollback], { encoding: 'utf8' })
+  check('...and leaves the frozen myboard marketplace, which names that host, as it was', frozenOld.status === 0, frozenOld.stdout)
+
   /* ── and back: byte for byte ── */
   const back = run(copy, ORIGIN)
   check('stamping the copy back exits 0', back.status === 0, back.stderr)
