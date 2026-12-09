@@ -10,7 +10,8 @@
 //      marketplace's name is not the frozen one's, so neither can stand in for the other
 //   1. every JSON file parses (a file that does not is reported once)
 //   2. every marketplace entry's source directory holds a plugin.json with the entry's name
-//   3. each plugin's skills/ holds exactly the skills in shared/skills/, byte for byte (run build.mjs)
+//   3. each plugin's skills/ holds exactly shared/skills/board/, byte for byte (run build.mjs);
+//      shared/skills/myboard/ is the frozen tree's
 //   4. each plugin's hooks are exactly UserPromptSubmit -> board_capture, Stop -> board_stop and
 //      PostToolUse -> board_tool, one per matcher in CLAUDE_TOOL_MATCHERS for that plugin (the
 //      cloud plugin's board is hosted and can do nothing with a local file, so it has the to-do

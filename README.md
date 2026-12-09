@@ -209,8 +209,9 @@ A board you host serves its own installer at `<origin>/install`, and its own mar
 - **An http board** (other than the Mac app, which is `--local`) is refused while Claude Code or
   Codex is in the run, because Claude Code installs plugins only over https. Name the apps that
   need no plugin with `--only`.
-- **`--marketplace`**, when you give it (a git source, or a clone's `marketplaces/board`), is used
-  as it is, by Claude Code and Codex.
+- **`--marketplace`**, when you give it (a clone's `marketplaces/board`), is used as it is, by
+  Claude Code and Codex. A source with no marketplace named `board` is refused, and what it added
+  is removed again: a git source of this repo is one, since its root holds the old plugins.
 
 Between `board` and `board-local` (`--local`), the one Board installed before makes way, in Claude
 Code and in Codex, so a prompt is captured once; one you installed yourself stays, and the

@@ -175,8 +175,9 @@ sandbox `CODEX_HOME`. Docs: [hooks](https://learn.chatgpt.com/docs/hooks),
 [plugins](https://developers.openai.com/plugins/build/plugins). Source: `openai/codex` at
 `rust-v0.160.0` (`codex-rs/hooks`, `codex-rs/core-plugins`, `codex-rs/codex-mcp`).
 
-**Install.** `codex plugin marketplace add <owner/repo | path>` then
-`codex plugin add board@board`.
+**Install.** `codex plugin marketplace add <clone>/marketplaces/board` then
+`codex plugin add board@board`. Not the repo itself: its root holds the old marketplace, frozen for
+the old plugins, so a git source of it gives Codex that one.
 - The marketplace is `.agents/plugins/marketplace.json`. Codex reads it before
   `.claude-plugin/marketplace.json`. Proven: without it, Codex offers the Claude plugins.
 - The plugin is `codex/board/.codex-plugin/plugin.json`, with `skills`, `mcpServers` and
@@ -590,7 +591,8 @@ Both use camelCase JSON.
      name, and credentials holding it are rewritten to `https://app.useboard.dev`.
    - At http, other than the Mac app's `--local`, the install is refused while Claude Code or
      Codex is in it; Claude Code installs plugins only over https.
-   - A `--marketplace` given is used as it is.
+   - A `--marketplace` given is used as it is; one that gives no marketplace named `board` is
+     refused, and what it added is removed again.
 
 ## Static headers: x-board-client (9 Dec 2026)
 
