@@ -1,8 +1,12 @@
 {
   "name": "board",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Board for Claude: the board tools over MCP, the filing skill, and hooks that capture each request and bind the folder you work in to its project.",
   "author": {
-    "name": "Board"
-  }
+    "name": "Board",
+    "url": "https://useboard.dev"
+  },
+  "homepage": "https://useboard.dev",
+  "repository": "https://github.com/useboard/board-plugin",
+  "license": "MIT"
 }

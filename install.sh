@@ -56,7 +56,7 @@ MARKETPLACE_NAME=board
 SERVER=board
 # Sent as x-board-client by every config this installer writes, so the board answers in Board's
 # words: package.json's version, filled in by scripts/render-installer.mjs.
-CLIENT_VERSION='1.1.0'
+CLIENT_VERSION='1.2.0'
 APPS='claude-code codex cursor hermes gemini antigravity'
 TAB=$(printf '\t')
 US=$(printf '\037')
@@ -97,7 +97,7 @@ emit_hook_sh() {
 
 LC_ALL=C
 export LC_ALL
-CLIENT_VERSION='1.1.0'
+CLIENT_VERSION='1.2.0'
 ANSWERED=0
 CURL_PID=
 case ${1:-}:${2:-} in
@@ -303,9 +303,18 @@ Every write returns a `banner`. Repeat it to the person in one line. If it start
 ## 6. Keep the architecture map current
 
 When you add or remove a top-level app, service, package or data store, update the map in
-`canvas/architecture`, but only when the map already has items; an empty map is left for "Draw it"
-on the Architecture page. `board_canvas_draw` adds the new item and its links, and never moves or
-rewrites what is already there. `board_move` to `.trash/<id>.md` takes a removed one off.
+`canvas/architecture`. When the map is empty, offer to draw it (one line), and after a yes draw
+4 to 30 real units from the manifests and top-level folders. `board_canvas_draw` adds the new
+item and its links, and never moves or rewrites what is already there. `board_move` to
+`.trash/<id>.md` takes a removed one off.
+
+## 6a. Fill an empty board
+
+A line `This board is nearly empty` in your context, or a new board, means: call
+`board_onboard`. It lists the empty parts, the titles already filed, and where in the project to
+look, with a cap per part. Ask the person once, in one line ("I'll fill your board from this
+project: about N tasks, N bugs, N decisions. OK?"), and fill only after a yes. Skip `.env*`,
+keys, credentials, `node_modules` and build output; never copy a secret.
 
 ## 7. Put what you make in the project's Drive
 
@@ -365,7 +374,8 @@ not "without the tools". Board is not connected in this app only when no such to
 | `board_read` | One record, with the `hash` you need in order to write. |
 | `board_search` | Search before you create. A duplicate is the commonest mistake. |
 | `board_activity` | What happened, newest first, and who did it. |
-| `board_create` | A new record or container. Refuses if the path exists. |
+| `board_onboard` | What an empty or thin board is missing, and where in the project to find it. Writes nothing. |
+| `board_create` | A new record or container. Refuses if the path exists, or a record in that section has the same title. |
 | `board_write` | Edit a record. Needs `base_hash`. |
 | `board_move` | Rename, reparent, or delete via `to: ".trash/<name>"`. |
 | `board_canvas_draw` | Draw items and connections on a canvas. Adds only what is missing. |

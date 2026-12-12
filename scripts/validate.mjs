@@ -408,7 +408,10 @@ for (const path of ['shared/skills/board/SKILL.md', 'cursor/rules/board.mdc', 'g
   // skill and every always-loaded rule say so in those words. Not "module": that is any new file.
   const flat = text.replace(/\s+/g, ' ')
   if (!text.includes('`canvas/architecture`') || !text.includes('board_canvas_draw')
-    || !flat.includes('a top-level app, service, package or data store') || !flat.includes('already has items')) {
+    || !flat.includes('a top-level app, service, package or data store')
+    /* The Claude skill's rule since plans/0070 (12 Dec 2026): an EMPTY map is offered, and drawn after a yes.
+       The other clients' rules keep the older "only when the map already has items". Either is a rule. */
+    || !(flat.includes('already has items') || flat.includes('When the map is empty, offer to draw it'))) {
     problem(`${path} does not tell the agent to update canvas/architecture with board_canvas_draw when it adds or removes a top-level app, service, package or data store, and only when the map already has items`)
   } else ok(`${path} tells the agent when to keep canvas/architecture current`)
 }
