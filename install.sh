@@ -56,7 +56,7 @@ MARKETPLACE_NAME=board
 SERVER=board
 # Sent as x-board-client by every config this installer writes, so the board answers in Board's
 # words: package.json's version, filled in by scripts/render-installer.mjs.
-CLIENT_VERSION='1.2.0'
+CLIENT_VERSION='1.2.1'
 APPS='claude-code codex cursor hermes gemini antigravity'
 TAB=$(printf '\t')
 US=$(printf '\037')
@@ -97,7 +97,7 @@ emit_hook_sh() {
 
 LC_ALL=C
 export LC_ALL
-CLIENT_VERSION='1.2.0'
+CLIENT_VERSION='1.2.1'
 ANSWERED=0
 CURL_PID=
 case ${1:-}:${2:-} in

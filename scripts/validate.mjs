@@ -16,7 +16,8 @@
 //      PostToolUse -> board_tool, one per matcher in CLAUDE_TOOL_MATCHERS for that plugin (the
 //      cloud plugin's board is hosted and can do nothing with a local file, so it has the to-do
 //      matcher only), each with a timeout, all mcp_tool calls to plugin:<plugin name>:board.
-//      Never SessionStart: Claude Code refuses mcp_tool hooks there ("no MCP client context").
+//      Never an mcp_tool on SessionStart: Claude Code refuses those ("no MCP client context"); the one
+//      SessionStart hook is a command hook, hooks/session-start.sh, which runs at launch.
 //   5. .mcp.json declares the board server at <ORIGIN>/api/mcp (board), or at
 //      http://127.0.0.1:4137/api/mcp (board-local; not checked in a stamped copy, which has no .git),
 //      with the headers x-board-entrypoint: ${CLAUDE_CODE_ENTRYPOINT:-} and x-board-client:
@@ -66,7 +67,11 @@ const LOCAL_URL = 'http://127.0.0.1:4137/api/mcp'
 const EDIT_MATCHER = 'Write|Edit|MultiEdit|NotebookEdit'
 const TODO_MATCHER = 'TodoWrite|TaskCreate|TaskUpdate'
 const CLAUDE_TOOL_MATCHERS = { board: [TODO_MATCHER], 'board-local': [EDIT_MATCHER, TODO_MATCHER] }
-const hooksFor = (name) => [...(CLAUDE_TOOL_MATCHERS[name] ?? []).map(() => 'PostToolUse -> board_tool'), 'Stop -> board_stop', 'UserPromptSubmit -> board_capture'].sort()
+/* Plus ONE SessionStart COMMAND hook, hooks/session-start.sh (12 Dec 2026): Claude Code runs command hooks at
+   launch, and skips mcp_tool ones there (still refused below). It prints fixed context; it calls nothing. */
+const START_HOOK = 'SessionStart -> (command hook)'
+const START_COMMAND = 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh"'
+const hooksFor = (name) => [...(CLAUDE_TOOL_MATCHERS[name] ?? []).map(() => 'PostToolUse -> board_tool'), START_HOOK, 'Stop -> board_stop', 'UserPromptSubmit -> board_capture'].sort()
 const NOT_SCANNED = new Set(['.git', 'node_modules', 'dist'])
 const isRepo = existsSync(join(repo, '.git'))
 
@@ -191,6 +196,10 @@ for (const plugin of plugins) {
     for (const [event, groups] of Object.entries(config?.hooks ?? {})) {
       for (const hook of (Array.isArray(groups) ? groups : []).flatMap((g) => g?.hooks ?? [])) {
         seen.push(`${event} -> ${hook?.type === 'mcp_tool' ? hook.tool : `(${hook?.type} hook)`}`)
+        if (hook?.type === 'command' && event === 'SessionStart'
+          && (hook.command !== START_COMMAND || !existsSync(join(dir, 'hooks', 'session-start.sh')))) {
+          problem(`${where} SessionStart: the command hook must be exactly ${START_COMMAND}, and hooks/session-start.sh must exist`)
+        }
         if (hook?.type !== 'mcp_tool') continue
         if (hook.server !== server) problem(`${where} ${event} -> ${hook.tool}: server is "${hook.server}", must be "${server}"`)
         if (event === 'SessionStart') {

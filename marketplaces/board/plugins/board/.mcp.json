@@ -4,7 +4,7 @@
       "type": "http",
       "url": "https://app.useboard.dev/api/mcp",
       "headers": {
-        "x-board-client": "1.2.0",
+        "x-board-client": "1.2.1",
         "x-board-entrypoint": "${CLAUDE_CODE_ENTRYPOINT:-}"
       }
     }
