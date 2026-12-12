@@ -1,0 +1,15 @@
+{
+  "name": "useboard",
+  "displayName": "Board",
+  "version": "1.2.1",
+  "description": "Project management on autopilot. Claude writes down your tasks, bugs and ideas as it works, so you always see what's done and what's next.",
+  "icon": ".claude-plugin/icon.png",
+  "author": {
+    "name": "WEVENTURES",
+    "url": "https://useboard.dev"
+  },
+  "homepage": "https://useboard.dev",
+  "repository": "https://github.com/useboard/board-plugin",
+  "license": "MIT",
+  "privacyPolicyUrl": "https://useboard.dev/privacy"
+}

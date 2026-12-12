@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "board": {
+      "type": "http",
+      "url": "https://app.useboard.dev/api/mcp",
+      "headers": {
+        "x-board-client": "1.2.1"
+      }
+    }
+  }
+}
