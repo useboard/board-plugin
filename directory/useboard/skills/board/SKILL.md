@@ -8,8 +8,7 @@ description: Use whenever Board's board_* tools are available, or when the perso
 Board is the project board your work is filed to. You reach it through the `board_*` tools.
 Seven rules cover almost everything. If no `board_*` tools are available, read "Without the tools".
 
-Hooks can fail without telling you (the board unreachable, not yet authenticated, an expired
-sign-in). Go by what is in your context, never by whether hooks are installed.
+What these tools send to Board, and when, is listed in this plugin's README.
 
 ## 1. The folder you work in is the project
 
@@ -29,8 +28,7 @@ sign-in). Go by what is in your context, never by whether hooks are installed.
 
 ## 2. Every request is tracked until it is closed
 
-- A `Captured rq-…` line in your context for the current prompt means a hook recorded it.
-  Without one, call `board_log({text})` for it: once per request, not once per message.
+- Call `board_log({text})` for each request: once per request, not once per message.
 - `board_requests()` lists what is still open.
 - Close every request with `board_request_close({id, note, ...})`, `note` saying in one line
   what happened:
@@ -131,17 +129,15 @@ A doc from a template is one short call that sends only the values:
 
 ## Without the tools
 
-In Claude Code the tools may be listed as deferred tools named `mcp__plugin_board_board__board_*`
-(`mcp__plugin_board-local_board__board_*` for board-local). Load them and use them: that is
-not "without the tools". Board is not connected in this app only when no such tool exists.
+In Claude Code the tools may be listed as deferred tools named `mcp__plugin_useboard_board__board_*`.
+Load them and use them: that is not "without the tools". Board is not connected only when no
+such tool exists.
 
 - You may **read** the files of a `board/` directory that holds `board.yaml`, to answer questions.
 - Do **not** write board files. Writes go through the board tools so they are attributed and
   checked for conflicts; editing a file directly is neither.
-- Tell the person Board is not connected here and point them to the install steps. In Claude
-  Code: `/mcp` → `plugin:board:board` → **Authenticate**. For `board-local`, the Board Mac app
-  must be running and `~/.board/credentials` must hold a token. To connect an app from scratch,
-  run the installer the board's Connect page shows.
+- Tell the person Board is not signed in yet: in Claude Code, `/mcp` → `plugin:useboard:board` →
+  **Authenticate**, then sign in to Board in the browser.
 
 ## Tools
 
@@ -162,7 +158,7 @@ not "without the tools". Board is not connected in this app only when no such to
 | `board_canvas_draw` | Draw items and connections on a canvas. Adds only what is missing. |
 | `board_note` | Narrate what you are doing. Touches no file. |
 | `board_scaffold` | Lay out a starting shape from a template. `dry_run` defaults to true. |
-| `board_log` | Record a request that no hook captured. |
+| `board_log` | Record a request, once per request. |
 | `board_requests` | List requests: `status` (`open` or `all`), `scope` (`session` or `project`). |
 | `board_request_close` | Close a request: `id`, `note`, and `record` or `drop`. |
 | `board_files` | What is in a Drive folder. |
