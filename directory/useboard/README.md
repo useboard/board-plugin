@@ -18,8 +18,12 @@ It has no hooks and runs nothing on your computer.
 ## What it sends, and where
 
 Only what Claude asks Board's tools to do — a record to create, a search to run, a file to upload —
-goes to **your own Board** at `https://app.useboard.dev`, over HTTPS, signed in as you. Nothing goes
-anywhere else, and there is no telemetry.
+goes to **your own Board** at `https://app.useboard.dev`, over HTTPS, signed in as you. There is no
+telemetry.
+
+One step goes to a second address, still Board's: **a file upload**. `board_upload` returns a
+short-lived upload link to Board's own file storage (Cloudflare R2), and the skill sends the file's
+bytes there in one HTTP PUT before `board_upload_commit` registers it. Nothing goes anywhere else.
 
 - Privacy policy: https://useboard.dev/privacy
 - Docs: https://useboard.dev/docs
