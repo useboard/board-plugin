@@ -1,6 +1,6 @@
 {
   "name": "useboard",
-  "displayName": "Board",
+  "displayName": "Board – Project Management",
   "version": "1.2.1",
   "description": "Project management on autopilot. Claude writes down your tasks, bugs and ideas as it works, so you always see what's done and what's next.",
   "icon": ".claude-plugin/icon.png",
