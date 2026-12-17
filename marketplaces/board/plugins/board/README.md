@@ -11,11 +11,16 @@ works, and you see what's done, what's next and what's broken.
 - **The Board skill** (`skills/board/SKILL.md`): how Claude files work, keeps the board current and
   closes what it finished.
 - **Hooks** (`hooks/hooks.json`) that keep the board in step with your session:
-  - `SessionStart` runs `hooks/session-start.sh`, which prints a fixed line of context telling
-    Claude that this session files to the folder's board. It reads nothing and sends nothing.
+  - `SessionStart` runs `hooks/session-start.sh`, which prints fixed context telling Claude that
+    this session files to the folder's board, and Board's rules: say which board, search before
+    filing, read comments before acting, give people links rather than file paths. It reads
+    nothing and sends nothing.
   - `UserPromptSubmit` records each prompt as a request on the board of the folder you work in.
   - `Stop` names the requests still open in this session.
   - `PostToolUse` (after a to-do update) turns your to-do list into the progress of the open request.
+    Claude Code leaves its to-do tools out on its newest models unless
+    `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, so Board's installer sets that in `~/.claude/settings.json`
+    (unless you already set it there yourself); `--uninstall` takes it back.
 
 ## What it sends, and where
 

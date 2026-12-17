@@ -672,6 +672,35 @@ check "cloud: claude got plugin install board@board --scope user" \
 check "cloud: says the next step is /mcp -> Authenticate" has "$OUT" "/mcp → plugin:board:board → Authenticate"
 check "cloud: the table shows codex and cursor not selected" \
   sh -c 'printf "%s\n" "$1" | grep -E -q "^codex +- " && printf "%s\n" "$1" | grep -E -q "^cursor +- "' sh "$OUT"
+# Claude Code leaves its to-do tools out on its default model unless CLAUDE_CODE_ENABLE_TODO_TOOLS=1,
+# and the plugin's to-do hook then never runs (board bugs/1152): the installer turns them on.
+check "cloud: Claude Code's to-do tools are turned on in ~/.claude/settings.json, and it says so" \
+  sh -c 'printf "%s" "$1" | grep -q "to-do tools on (CLAUDE_CODE_ENABLE_TODO_TOOLS=1)"' sh "$OUT"
+check "cloud: ...the env block holds CLAUDE_CODE_ENABLE_TODO_TOOLS \"1\"" \
+  jtrue "$RUN/homes/cloud/.claude/settings.json" "d.env && d.env.CLAUDE_CODE_ENABLE_TODO_TOOLS === '1'"
+check "cloud: ...and the edit is on record, for --uninstall" \
+  sh -c 'grep -q "^claude-code$2json$2.*/.claude/settings.json$2" "$1"' sh "$M/installed" "$TAB"
+
+mkdir -p "$RUN/homes/todo-own/.claude"
+printf '{\n  "env": {\n    "CLAUDE_CODE_ENABLE_TODO_TOOLS": "0"\n  }\n}\n' > "$RUN/homes/todo-own/.claude/settings.json"
+cp "$RUN/homes/todo-own/.claude/settings.json" "$RUN/todo-own.before"
+inst todo-own --yes --token-file "$RUN/token-file" --marketplace "$MKT" --only claude-code
+check "to-do tools: a value the person set (\"0\") stays, byte for byte, off the record, and the installer says so" \
+  sh -c '[ "$1" -eq 0 ] && cmp -s "$2" "$3" && printf "%s" "$4" | grep -q "set there already" && ! grep -q "${5}json${5}" "$6"' \
+  sh "$CODE" "$RUN/homes/todo-own/.claude/settings.json" "$RUN/todo-own.before" "$OUT" "$TAB" "$RUN/homes/todo-own/.board/installed"
+
+mkdir -p "$RUN/homes/todo-keep/.claude"
+printf '{\n  "model": "opus",\n  "env": {\n    "FOO": "bar"\n  }\n}\n' > "$RUN/homes/todo-keep/.claude/settings.json"
+inst todo-keep --yes --token-file "$RUN/token-file" --marketplace "$MKT" --only claude-code
+check "to-do tools: added beside the person's own settings and env" \
+  jtrue "$RUN/homes/todo-keep/.claude/settings.json" "d.model === 'opus' && d.env.FOO === 'bar' && d.env.CLAUDE_CODE_ENABLE_TODO_TOOLS === '1'"
+inst todo-keep --yes --uninstall
+check "to-do tools: --uninstall takes back only that one setting" \
+  jtrue "$RUN/homes/todo-keep/.claude/settings.json" "d.model === 'opus' && JSON.stringify(d.env) === JSON.stringify({ FOO: 'bar' })"
+inst todo-new --yes --token-file "$RUN/token-file" --marketplace "$MKT" --only claude-code
+inst todo-new --yes --uninstall
+check "to-do tools: a settings file the installer made for it goes with --uninstall" \
+  sh -c '[ "$1" -eq 0 ] && [ ! -e "$2/.claude/settings.json" ]' sh "$CODE" "$RUN/homes/todo-new"
 
 inst cloud --yes --marketplace "$MKT" --only claude-code
 check "again: exits 0, keeping the credentials" sh -c '[ "$1" -eq 0 ] && printf "%s" "$2" | grep -q "keeping"' sh "$CODE" "$OUT"
@@ -726,6 +755,7 @@ check "dry run: exits 0, writes nothing under HOME, adds and installs nothing" \
   sh -c '[ "$1" -eq 0 ] && [ -z "$(find "$2" -mindepth 1 -print)" ] && ! grep -q -E "marketplace add|plugin install" "$3"' \
   sh "$CODE" "$RUN/homes/fresh-dry" "$RUN/stub-fresh-dry.log"
 check "dry run: prints what it would do" has "$OUT" "would"
+check "dry run: ...the to-do tools among it" has "$OUT" "would: turn Claude Code's to-do tools on"
 
 before=$(snapshot "$RUN/homes/cloud")
 inst cloud --dry-run --uninstall

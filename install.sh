@@ -56,7 +56,7 @@ MARKETPLACE_NAME=board
 SERVER=board
 # Sent as x-board-client by every config this installer writes, so the board answers in Board's
 # words: package.json's version, filled in by scripts/render-installer.mjs.
-CLIENT_VERSION='1.2.1'
+CLIENT_VERSION='1.2.2'
 APPS='claude-code codex cursor hermes gemini antigravity'
 TAB=$(printf '\t')
 US=$(printf '\037')
@@ -97,7 +97,7 @@ emit_hook_sh() {
 
 LC_ALL=C
 export LC_ALL
-CLIENT_VERSION='1.2.1'
+CLIENT_VERSION='1.2.2'
 ANSWERED=0
 CURL_PID=
 case ${1:-}:${2:-} in
@@ -2370,6 +2370,7 @@ install_claude_code() {
 		next_step "Claude Code also has $cc_other, so every prompt would be captured twice: claude plugin uninstall $cc_other@$MARKETPLACE_NAME --scope user"
 	fi
 	claude_allow_rules || cc_result="$cc_result; allow rules not renamed"
+	claude_todo_tools || cc_result="$cc_result; to-do tools not turned on"
 	if [ "$LOCAL" = 1 ]; then
 		next_step "Claude Code: board-local reads the token in $CREDENTIALS, so there is no Authenticate step."
 		[ -n "$TOKEN" ] || [ -f "$CREDENTIALS" ] || next_step "  ...but $CREDENTIALS does not exist yet: run this again with --token-file PATH."
@@ -3938,6 +3939,34 @@ claude_allow_rules() {
 	pending_done "$ca_tmp"
 	warn "could not rename the allow rules in $ca_file"
 	return 1
+}
+
+# claude_todo_tools: turn Claude Code's to-do tools on (board bugs/1152). Since Claude Code 2.1.268
+# they are left out on every model newer than Opus 4.7, Sonnet 4.6 and Haiku 4.5 unless
+# CLAUDE_CODE_ENABLE_TODO_TOOLS=1 (code.claude.com/docs/en/tools-reference#task-tool-availability),
+# so the plugin's PostToolUse hook, which puts Claude's to-do list on the request it is working on,
+# never ran on Claude Code's default model. The variable goes into the env block of
+# ~/.claude/settings.json, through merge_json and so on record: --uninstall takes it back while it
+# still says "1". A value already set there, "0" included, is the person's and stays.
+claude_todo_tools() {
+	ct_file=$HOME/.claude/settings.json
+	ct_template='{"env":{"CLAUDE_CODE_ENABLE_TODO_TOOLS":"1"}}'
+	# A dry run runs no JSON tool at all: python3 alone would write its cache under HOME.
+	if [ "$DRY_RUN" = 1 ]; then
+		say "  would: turn Claude Code's to-do tools on (CLAUDE_CODE_ENABLE_TODO_TOOLS=1 in $ct_file), unless it is set there already"
+		return 0
+	fi
+	if [ -e "$ct_file" ] && json_backend > /dev/null && ct_target=$(resolve_path "$ct_file"); then
+		case $(json_engine merge "$ct_target" - "$ct_template" -) in
+			"same "*) return 0 ;;
+			*'"op":"set"'*)
+				say "  left CLAUDE_CODE_ENABLE_TODO_TOOLS in $ct_file as it is: it is set there already"
+				return 0
+				;;
+		esac
+	fi
+	merge_json "$ct_file" "$ct_template" claude-code || return 1
+	say "  turned Claude Code's to-do tools on (CLAUDE_CODE_ENABLE_TODO_TOOLS=1), so the board shows each request's steps; from Claude Code's next start"
 }
 
 undo_claude_allow() { # SETTINGS SAFETY: rename back the allow rules claude_allow_rules renamed

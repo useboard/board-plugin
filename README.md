@@ -282,8 +282,16 @@ edit tools too (Claude Code's Write, Edit, MultiEdit and NotebookEdit; Codex's a
 record file written inside the Mac app's board gets its activity line. The cloud board is hosted
 and can do nothing with a local file, so the cloud plugins skip that call; Codex's cloud plugin,
 with no to-do hook to run, has no `PostToolUse` at all (`docs/clients.md`). Claude Code names that server
-`plugin:<plugin>:board` and Codex plainly `board`. There is no `SessionStart` hook, because
-Claude Code refuses `mcp_tool` hooks on that event.
+`plugin:<plugin>:board` and Codex plainly `board`. There is no `mcp_tool` hook on `SessionStart`,
+because Claude Code refuses those on that event: the Claude Code plugins run a command hook there,
+`hooks/session-start.sh`, which prints fixed context and Board's rules (the board's
+`lib/mcp/guide.ts` `sessionGuide`, held to it by the board's `plugin-bundle-test`).
+
+Claude Code 2.1.268 and later leave the to-do tools out on every model newer than Opus 4.7,
+Sonnet 4.6 and Haiku 4.5 unless `CLAUDE_CODE_ENABLE_TODO_TOOLS=1`, so the to-do hook never ran on
+the default model (board `bugs/1152`). The installer sets it in the `env` block of
+`~/.claude/settings.json` when it installs a Claude Code plugin, on record for `--uninstall`, and
+leaves a value the person set there alone.
 
 ## Develop
 

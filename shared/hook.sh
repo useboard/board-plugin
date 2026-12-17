@@ -28,7 +28,7 @@
 
 LC_ALL=C
 export LC_ALL
-CLIENT_VERSION='1.2.1'
+CLIENT_VERSION='1.2.2'
 ANSWERED=0
 CURL_PID=
 case ${1:-}:${2:-} in
