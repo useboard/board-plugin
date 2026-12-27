@@ -262,7 +262,8 @@ hook 10 s.
 | `marketplaces/board/plugins/board/` | The cloud plugin. `.mcp.json` points at `https://app.useboard.dev/api/mcp` (OAuth) and sends `x-board-client` and `x-board-entrypoint`. |
 | `marketplaces/board/plugins/board-local/` | The Mac app plugin. `.mcp.json` points at `http://127.0.0.1:4137/api/mcp`; `scripts/token.sh` supplies the token. |
 | `marketplaces/board/codex/board/`, `.../codex/board-local/` | The same two for Codex (`.codex-plugin/plugin.json`). The local one's `http_headers_helper` reads the token from `~/.board/credentials`. |
-| `shared/skills/board/` | The skill. `build` copies it into each plugin, Claude's and Codex's. |
+| `shared/skills/board/` | The skill: the rules. `build` copies it, and the pointers below, into each plugin, Claude's and Codex's. |
+| `shared/skills/{fill-my-board,plan-my-week,meeting-to-tasks,weekly-report,keep-clients-current,where-we-left-off}/` | One pointer for each skill Board comes with, so it stands in the app's own skill list (`/board:plan-my-week`). It holds no steps: it reads them from Board with `board_skills`, which also knows whether the person switched it off. |
 | `.claude-plugin/`, `.agents/`, `plugins/`, `codex/`, `shared/skills/board/` | The old `board` marketplace, frozen byte for byte (`test/legacy-frozen.sha256`) for those who still have it. Never edited, never built. |
 | `shared/hook.sh` | The hook client for apps whose hooks run a command. It sends `x-board-client`. |
 | `installer/install.src.sh` | The installer's source. `build` renders it into `install.sh`, with `hook.sh`, the skill, the JSON editor, the origin and the version inside. |
@@ -311,7 +312,7 @@ touches the frozen tree.
 `build` makes the zip from a staging copy with fixed file times, sorted entries and `zip -X`, builds
 it twice, and fails if the two archives differ, so the same sources always give the same sha256.
 
-Edit the skill in `shared/skills/board/`, never in a plugin's copy, and the installer in
+Edit a skill in `shared/skills/`, never in a plugin's copy, and the installer in
 `installer/install.src.sh`, never `install.sh`. Run `build`, then commit the generated files with
 their sources: a marketplace installs straight from this repo.
 

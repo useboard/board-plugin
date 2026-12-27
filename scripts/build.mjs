@@ -2,8 +2,9 @@
 // Build the plugins.
 //
 //   1. Each plugin's skills/ under marketplaces/board/ (plugins/* and codex/*) is deleted and
-//      copied afresh from shared/skills/board/, so no stale skill survives. The copies are
-//      committed, because a marketplace installs straight from the repo. The old myboard
+//      copied afresh from shared/skills/, so no stale skill survives: `board`, the rules, and one
+//      short pointer for each skill Board comes with, which reads its steps from Board itself. The
+//      copies are committed, because a marketplace installs straight from the repo. The old myboard
 //      marketplace at the repo root is frozen (test/legacy-frozen.sh) and never written here.
 //   2. marketplaces/board/plugins/board/ is zipped to dist/board.zip with the system `zip`, its files at the
 //      root of the archive. The zip is reproducible: it is made from a staging copy in which every
@@ -27,7 +28,8 @@ import { cursorServer, renderInstaller } from './render-installer.mjs'
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SKILL = 'board'
-const sharedSkill = join(repo, 'shared', 'skills', SKILL)
+const sharedSkills = join(repo, 'shared', 'skills')
+const sharedSkill = join(sharedSkills, SKILL)
 const market = join(repo, 'marketplaces', 'board')
 const plugins = join(market, 'plugins')
 const dist = join(repo, 'dist')
@@ -45,8 +47,10 @@ for (const [kind, root] of [['plugins', plugins], ['codex', join(market, 'codex'
   for (const plugin of subdirs(root)) {
     const skills = join(root, plugin, 'skills')
     rmSync(skills, { recursive: true, force: true })
-    cpSync(sharedSkill, join(skills, SKILL), { recursive: true, filter: notDsStore })
-    console.log(`skills shared/skills/${SKILL}/ -> marketplaces/board/${kind}/${plugin}/skills/${SKILL}/`)
+    // shared/skills/myboard is the frozen marketplace's.
+    const names = subdirs(sharedSkills).filter((n) => n !== 'myboard')
+    for (const name of names) cpSync(join(sharedSkills, name), join(skills, name), { recursive: true, filter: notDsStore })
+    console.log(`skills shared/skills/{${names.join(',')}}/ -> marketplaces/board/${kind}/${plugin}/skills/`)
   }
 }
 

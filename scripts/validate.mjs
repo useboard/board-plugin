@@ -10,7 +10,8 @@
 //      marketplace's name is not the frozen one's, so neither can stand in for the other
 //   1. every JSON file parses (a file that does not is reported once)
 //   2. every marketplace entry's source directory holds a plugin.json with the entry's name
-//   3. each plugin's skills/ holds exactly shared/skills/board/, byte for byte (run build.mjs);
+//   3. each plugin's skills/ holds exactly shared/skills/ (but myboard), byte for byte (run build.mjs);
+//      a pointer to one of the skills Board comes with is named after its folder and reads that one;
 //      shared/skills/myboard/ is the frozen tree's
 //   4. each plugin's hooks are exactly UserPromptSubmit -> board_capture, Stop -> board_stop and
 //      PostToolUse -> board_tool, one per matcher in CLAUDE_TOOL_MATCHERS for that plugin (the
@@ -155,7 +156,22 @@ const digest = (dir) =>
   existsSync(dir)
     ? new Map(files(dir).map((f) => [relative(dir, f), createHash('sha256').update(readFileSync(f)).digest('hex')]))
     : new Map()
-const skills = ['board'] // shared/skills/myboard is the frozen tree's
+// `board`, the rules; then a pointer for each skill Board comes with (board repo, lib/skills/own.ts;
+// its `use-board` is `board` here). shared/skills/myboard is the frozen tree's.
+const POINTERS = ['fill-my-board', 'plan-my-week', 'meeting-to-tasks', 'weekly-report', 'keep-clients-current', 'where-we-left-off']
+const skills = ['board', ...POINTERS]
+{
+  const there = subdirs(sharedSkills).filter((n) => n !== 'myboard').sort()
+  if (there.join() !== [...skills].sort().join()) problem(`shared/skills/ holds [${there.join(', ')}], must hold [${[...skills].sort().join(', ')}]`)
+}
+for (const name of POINTERS) {
+  const path = join(sharedSkills, name, 'SKILL.md')
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : ''
+  const front = /^---\nname: ([^\n]+)\ndescription: ([^\n]+)\n---\n/.exec(text)
+  if (front?.[1] !== name || front[2].length > 1024 || /[<>]/.test(front[2])) problem(`${rel(path)}: its frontmatter must be a name, ${name}, and a one-line description of at most 1,024 characters`)
+  else if (!text.includes(`board_skills({name: "${name}"})`)) problem(`${rel(path)} does not read its steps from Board`)
+  else ok(`${rel(path)} reads its steps from Board`)
+}
 for (const plugin of plugins) {
   const dir = join(pluginsDir, plugin, 'skills')
   const extra = existsSync(dir) ? readdirSync(dir).filter((n) => n !== '.DS_Store' && !skills.includes(n)) : []
@@ -321,10 +337,12 @@ for (const name of CODEX_PLUGINS) {
     if (typeof path !== 'string' || !path.startsWith('./')) problem(`${rel(dir)}/.codex-plugin/plugin.json: ${field} must be a "./" path`)
     else if (!existsSync(join(dir, path))) problem(`${rel(dir)}/.codex-plugin/plugin.json: ${field} ${path} does not exist`)
   }
-  const want = digest(join(sharedSkills, 'board'))
-  const have = digest(join(dir, 'skills', 'board'))
-  if ([...new Set([...want.keys(), ...have.keys()])].some((f) => want.get(f) !== have.get(f))) {
-    problem(`${rel(dir)}/skills/board differs from shared/skills/board; run node scripts/build.mjs`)
+  for (const skill of skills) {
+    const want = digest(join(sharedSkills, skill))
+    const have = digest(join(dir, 'skills', skill))
+    if ([...new Set([...want.keys(), ...have.keys()])].some((f) => want.get(f) !== have.get(f))) {
+      problem(`${rel(dir)}/skills/${skill} differs from shared/skills/${skill}; run node scripts/build.mjs`)
+    }
   }
   if (manifest.version !== VERSION) problem(`${rel(dir)}/.codex-plugin/plugin.json: version is ${manifest.version}, must be package.json's ${VERSION}`)
   const hooks = typeof manifest.hooks === 'string' && existsSync(join(dir, manifest.hooks)) ? readJson(join(dir, manifest.hooks)) : undefined
