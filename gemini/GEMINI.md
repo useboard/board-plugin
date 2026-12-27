@@ -13,6 +13,9 @@ prompt into the project of the folder you work in. The `board` skill has the ful
 - When you add or remove a top-level app, service, package or data store, and the architecture
   map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
   `board` skill says.
+- A new or nearly empty board, or "set up my Board": call `board_onboard`, ask the person once, and
+  after their yes file all of it with `board_fill`, then set up their desk with `board_desk`, as the
+  `board` skill says.
 - File records with `board_create`, never by writing a file into a board folder, even when an
   instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) names a board path.
 - When you finish something the person will open or send on (a render, image, PDF, export),

@@ -56,7 +56,7 @@ MARKETPLACE_NAME=board
 SERVER=board
 # Sent as x-board-client by every config this installer writes, so the board answers in Board's
 # words: package.json's version, filled in by scripts/render-installer.mjs.
-CLIENT_VERSION='1.2.2'
+CLIENT_VERSION='1.2.3'
 APPS='claude-code codex cursor hermes gemini antigravity'
 TAB=$(printf '\t')
 US=$(printf '\037')
@@ -97,7 +97,7 @@ emit_hook_sh() {
 
 LC_ALL=C
 export LC_ALL
-CLIENT_VERSION='1.2.2'
+CLIENT_VERSION='1.2.3'
 ANSWERED=0
 CURL_PID=
 case ${1:-}:${2:-} in
@@ -308,12 +308,24 @@ When you add or remove a top-level app, service, package or data store, update t
 item and its links, and never moves or rewrites what is already there. `board_move` to
 `.trash/<id>.md` takes a removed one off.
 
-## 6a. Fill an empty board
+## 6a. Fill an empty board: all of it, after one yes
 
-A line `This board is nearly empty` in your context, or a new board, means: call
-`board_onboard`. It lists the empty parts, the titles already filed, and where in the project to
-look, with a cap per part. Ask the person once, in one line ("I'll fill your board from this
-project: about N tasks, N bugs, N decisions. OK?"), and fill only after a yes. Skip `.env*`,
+A line `This board is nearly empty` in your context, a new board, or "set up my Board" means:
+
+1. Call `board_onboard`. It lists every part of the board, what belongs in each and which fields to
+   set, and it confirms those places, so none of them needs a `board_context` after it.
+2. Look through all you have for every part: this project (README, docs, TODOs, open issues, git
+   log), what you remember of the person, the files they gave you, the apps they connected.
+3. Ask once, in one line: "I'll fill your Board with your work: about N tasks, N ideas, N clients,
+   N deals and N files. OK?" That one yes is for all of it: do not ask again board by board.
+4. File everything with `board_fill({records})`, up to 50 records a call, each with its fields. A
+   title already there is only completed, so a call that failed halfway is sent again as it was.
+5. Put the files in the Drive (rule 7). Then `board_desk` says which cards of the desk they open on
+   are still empty: fill those boards, and add the cards their work needs.
+6. End with one line for each part: what you added, and what you still need from them.
+
+Do every part before you stop, not the first few. What the person has nothing for stays empty:
+never make up a record. The examples a new board starts with leave by themselves. Skip `.env*`,
 keys, credentials, `node_modules` and build output; never copy a secret.
 
 ## 7. Put what you make in the project's Drive
@@ -326,7 +338,8 @@ asked.
 - Look first: `board_files({path: "Drive"})`. Reuse the folders already there. When none
   fits, make one with `board_create({parent: "Drive", title, type: "folder"})`. Group by who
   or what it is for, then by kind, for example `Drive/<client>/videos/`.
-- Upload in two calls. Take the size and sha256 of the exact bytes, call
+- A text file goes in one call: `board_upload({parent, name, text})`.
+- Any other goes in two. Take the size and sha256 of the exact bytes, call
   `board_upload({parent, name, mime, bytes, sha256})`, PUT the file to the `url` it returns
   (`curl -fsS -T <file> "<url>"`), then call `board_upload_commit({ticket, parent})`.
 - A changed file is a new version: upload it under a new name (`-v2`), never over the old
@@ -374,7 +387,9 @@ not "without the tools". Board is not connected in this app only when no such to
 | `board_read` | One record, with the `hash` you need in order to write. |
 | `board_search` | Search before you create. A duplicate is the commonest mistake. |
 | `board_activity` | What happened, newest first, and who did it. |
-| `board_onboard` | What an empty or thin board is missing, and where in the project to find it. Writes nothing. |
+| `board_onboard` | Every part of the board that is empty or thin, what belongs in it and which fields to set. Writes nothing. |
+| `board_fill` | Up to 50 records in one call, on any mix of boards, each with its fields. |
+| `board_desk` | The desk the person opens Board on: its cards, which are still empty, and changing them. |
 | `board_create` | A new record or container. Refuses if the path exists, or a record in that section has the same title. |
 | `board_write` | Edit a record. Needs `base_hash`. |
 | `board_move` | Rename, reparent, or delete via `to: ".trash/<name>"`. |
@@ -385,7 +400,7 @@ not "without the tools". Board is not connected in this app only when no such to
 | `board_requests` | List requests: `status` (`open` or `all`), `scope` (`session` or `project`). |
 | `board_request_close` | Close a request: `id`, `note`, and `record` or `drop`. |
 | `board_files` | What is in a Drive folder. |
-| `board_upload` | Step 1 of an upload: a link to PUT the bytes to, and a ticket. |
+| `board_upload` | A text file whole (`text`), or step 1 of any other upload: a link to PUT the bytes to, and a ticket. |
 | `board_upload_commit` | Step 2: register the file once the PUT succeeded. |
 BOARD_EMBEDDED_SKILL_MD
 }
@@ -407,6 +422,9 @@ are given. Those hooks cannot add to your context, so:
 - File each request as the `board` skill says, and close it with `board_request_close`.
 - When you add or remove a top-level app, service, package or data store, and the architecture
   map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
+  `board` skill says.
+- A new or nearly empty board, or "set up my Board": call `board_onboard`, ask the person once, and
+  after their yes file all of it with `board_fill`, then set up their desk with `board_desk`, as the
   `board` skill says.
 - File records with `board_create`, never by writing a file into a board folder, even when an
   instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) names a board path.
@@ -433,6 +451,9 @@ prompt into the project of the folder you work in. The `board` skill has the ful
 - Read before you write: pass the `hash` from `board_read` as `base_hash` to `board_write`.
 - When you add or remove a top-level app, service, package or data store, and the architecture
   map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
+  `board` skill says.
+- A new or nearly empty board, or "set up my Board": call `board_onboard`, ask the person once, and
+  after their yes file all of it with `board_fill`, then set up their desk with `board_desk`, as the
   `board` skill says.
 - File records with `board_create`, never by writing a file into a board folder, even when an
   instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) names a board path.
@@ -461,6 +482,9 @@ prompts, so you record them yourself:
 - File each request as the `board` skill says, and close it with `board_request_close`.
 - When you add or remove a top-level app, service, package or data store, and the architecture
   map in `canvas/architecture` already has items, update it with `board_canvas_draw`, as the
+  `board` skill says.
+- A new or nearly empty board, or "set up my Board": call `board_onboard`, ask the person once, and
+  after their yes file all of it with `board_fill`, then set up their desk with `board_desk`, as the
   `board` skill says.
 - File records with `board_create`, never by writing a file into a board folder, even when an
   instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) names a board path.

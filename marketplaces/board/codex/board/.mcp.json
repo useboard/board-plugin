@@ -3,7 +3,7 @@
     "board": {
       "url": "https://app.useboard.dev/api/mcp",
       "http_headers": {
-        "x-board-client": "1.2.2"
+        "x-board-client": "1.2.3"
       },
       "tools": {
         "board_write": {
