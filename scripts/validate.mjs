@@ -158,7 +158,7 @@ const digest = (dir) =>
     : new Map()
 // `board`, the rules; then a pointer for each skill Board comes with (board repo, lib/skills/own.ts;
 // its `use-board` is `board` here). shared/skills/myboard is the frozen tree's.
-const POINTERS = ['fill-my-board', 'plan-my-week', 'meeting-to-tasks', 'weekly-report', 'keep-clients-current', 'where-we-left-off']
+const POINTERS = ['fill-my-board', 'plan-my-week', 'meeting-to-tasks', 'weekly-report', 'keep-clients-current', 'where-we-left-off', 'review-docs']
 const skills = ['board', ...POINTERS]
 {
   const there = subdirs(sharedSkills).filter((n) => n !== 'myboard').sort()

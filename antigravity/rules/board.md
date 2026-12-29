@@ -24,3 +24,6 @@ prompts, so you record them yourself:
 - When you finish something the person will open or send on (a render, image, PDF, export),
   upload it to the project's Drive with `board_upload` and `board_upload_commit`, as the
   `board` skill says.
+- Films, pictures, designs or posts you made for a person go into one review doc, unasked, with
+  `board_review`: they comment at the moment and send it all at once. Read those comments there
+  before you change a piece, and put the new files into the same doc.

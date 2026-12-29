@@ -129,6 +129,21 @@ asked.
 - HTML pages and reports go in too; the board previews them in a sandbox. A type the Drive
   refuses (`.svg`, scripts, programs) stays on disk: give the person its path.
 
+## 7a. Finished pieces for a person: one review doc
+
+Films, pictures, carousels, stories, designs, posts or pages you made for a person go into one
+review doc, without being asked, never a list of links or files. The person plays each piece,
+comments at the moment, on the slide or the point, approves, and sends everything with one button.
+
+- Send a whole folder in one command: `board_upload({parent: "Drive/<name>/v1", many: true})`.
+  A film's still has the film's name (`780.mp4`, `780.jpg`).
+- `board_review({action: "create", ...})` with every piece in one call. Give the person its `url`.
+- Before you change anything in it, `board_review({action: "read", path})`. Then the new files go
+  into the same doc with `action: "version"` and an answer to each comment. Never a second doc,
+  and never a new file over an old one.
+- With no `board_review` tool, this Board does not have it yet: put the files in the Drive as
+  rule 7 says.
+
 ## Docs: start from a template
 
 A doc from a template is one short call that sends only the values:

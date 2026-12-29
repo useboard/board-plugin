@@ -1,7 +1,7 @@
 {
   "name": "useboard",
   "displayName": "Board – Project Management",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Project management on autopilot. Claude files your tasks, bugs and ideas as it works, and sends your prompts, its records and the files it makes to your Board at app.useboard.dev.",
   "icon": ".claude-plugin/icon.png",
   "author": {
